@@ -3,11 +3,15 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:vibration/vibration.dart';
 import '../core/theme.dart';
 import '../services/chat_service.dart';
 import '../services/signal/signal_service.dart' show IdentityChangedException;
 import '../services/local_db_service.dart';
+import '../services/photo_service.dart';
+import 'camera_screen.dart';
 
 class DrawingStroke {
   final List<Offset> points;
@@ -318,6 +322,95 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     }
   }
 
+  // ───────────── Fotos ─────────────
+
+  Future<void> _openPhotoMenu() async {
+    final source = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Tomar foto'),
+              subtitle: const Text('No se guarda en tu galería'),
+              onTap: () => Navigator.pop(ctx, 'camera'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Elegir de la galería'),
+              onTap: () => Navigator.pop(ctx, 'gallery'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+
+    Uint8List? original;
+    if (source == 'camera') {
+      original = await Navigator.of(context).push<Uint8List>(
+        MaterialPageRoute(builder: (_) => const CameraScreen(), fullscreenDialog: true),
+      );
+    } else {
+      original = await _pickFromGallery();
+    }
+    if (original == null || !mounted) return;
+
+    setState(() => _sending = true);
+    try {
+      // Se envía solo lo que se ve: GPS, fecha, modelo y miniatura se van.
+      final clean = await PhotoService.sanitize(original);
+      if (!mounted) return;
+      final ok = await _confirmPhoto(clean);
+      if (ok != true) return;
+      final sent = await _chat.sendEncryptedPhoto(peer: widget.peer, jpegBytes: clean);
+      if (!mounted) return;
+      setState(() => _messages.add(sent));
+      _scrollToBottom();
+    } on FormatException {
+      _snack('No se pudo abrir esa imagen.');
+    } catch (e) {
+      _handleSendError(e, 'foto');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<Uint8List?> _pickFromGallery() async {
+    try {
+      final files = await FilePicker.pickFiles(type: FileType.image);
+      if (files.isEmpty) return null;
+      final picked = files.single;
+      if (picked.path == null) return null;
+      return await File(picked.path!).readAsBytes();
+    } finally {
+      // El selector deja una copia en la caché de la app: se borra.
+      await FilePicker.clearTemporaryFiles();
+    }
+  }
+
+  Future<bool?> _confirmPhoto(Uint8List jpeg) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 420),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.memory(jpeg, fit: BoxFit.contain),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Enviar')),
+        ],
+      ),
+    );
+  }
+
   void _snack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -466,8 +559,8 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     final align = msg.isMine ? Alignment.centerRight : Alignment.centerLeft;
     final crossAlign = msg.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
 
-    // 2. Dibujo PNG transparente flotante (sin fondo ni borde)
-    if (msg.msgType == 'drawing') {
+    // 2. Dibujo PNG transparente flotante (sin fondo ni borde) o foto
+    if (msg.msgType == 'drawing' || msg.msgType == 'image') {
       return Align(
         alignment: align,
         child: Padding(
@@ -475,7 +568,11 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
           child: Column(
             crossAxisAlignment: crossAlign,
             children: [
-              _DrawingImage(key: ValueKey(msg.id), messageId: msg.id),
+              _DrawingImage(
+                key: ValueKey(msg.id),
+                messageId: msg.id,
+                isPhoto: msg.msgType == 'image',
+              ),
               const SizedBox(height: 2),
               Text(
                 _formatTime(msg.createdAt),
@@ -556,6 +653,11 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
               onPressed: _sending ? null : _openDrawingPad,
               icon: const Icon(Icons.brush_rounded),
               tooltip: 'Dibujo libre PNG',
+            ),
+            IconButton(
+              onPressed: _sending ? null : _openPhotoMenu,
+              icon: const Icon(Icons.photo_camera_outlined),
+              tooltip: 'Foto',
             ),
             Expanded(
               child: TextField(
@@ -830,8 +932,9 @@ class _SketchPainter extends CustomPainter {
 /// Dibujo guardado en la bóveda cifrada. Si aún se descarga, se actualiza
 /// solo cuando termina.
 class _DrawingImage extends StatefulWidget {
-  const _DrawingImage({super.key, required this.messageId});
+  const _DrawingImage({super.key, required this.messageId, this.isPhoto = false});
   final String messageId;
+  final bool isPhoto;
 
   @override
   State<_DrawingImage> createState() => _DrawingImageState();
@@ -871,12 +974,47 @@ class _DrawingImageState extends State<_DrawingImage> {
   @override
   Widget build(BuildContext context) {
     final bytes = _bytes;
-    if (bytes != null) {
+    final what = widget.isPhoto ? 'foto' : 'dibujo';
+    if (bytes == null) {
+      return Text(_pending ? '[Descargando $what…]' : '[${what[0].toUpperCase()}${what.substring(1)} no disponible]');
+    }
+    if (!widget.isPhoto) {
       return ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 220, maxHeight: 220),
         child: Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true),
       );
     }
-    return Text(_pending ? '[Descargando dibujo…]' : '[Dibujo no disponible]');
+    return GestureDetector(
+      onTap: () => Navigator.of(context).push(MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => _PhotoViewer(bytes: bytes),
+      )),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 240, maxHeight: 320),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true, cacheWidth: 720),
+        ),
+      ),
+    );
+  }
+}
+
+/// Foto a pantalla completa, con zoom. A propósito no hay botón de guardar en
+/// la galería: la foto vive solo dentro de la bóveda cifrada.
+class _PhotoViewer extends StatelessWidget {
+  const _PhotoViewer({required this.bytes});
+  final Uint8List bytes;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+      body: InteractiveViewer(
+        maxScale: 5,
+        child: Center(child: Image.memory(bytes, fit: BoxFit.contain)),
+      ),
+    );
   }
 }

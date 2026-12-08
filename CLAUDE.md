@@ -15,6 +15,7 @@
 - `lib/screens/login_screen.dart`: Registro/inicio de sesión. Comprueba el @usuario antes de crear la cuenta; si falta el perfil (correo por confirmar), `contacts_screen` lo pide al entrar.
 - `lib/screens/contacts_screen.dart`: Perfil propio, cambio de estado/subnick, solicitudes por `@usuario`, bloqueo/reporte, exportación/restauración de respaldos y eliminación definitiva de cuenta.
 - `lib/screens/chat_screen.dart`: Chat bidireccional, envío/recepción de texto cifrado, lienzo de dibujo libre con recorte automático a PNG transparente, Nudge con vibración/sacudida y cooldown de 5s.
+- `lib/services/photo_service.dart` + `lib/screens/camera_screen.dart`: fotos. Cámara dentro de la app (nunca la galería) y selector del sistema; cada foto se decodifica a píxeles y se vuelve a codificar como JPEG (máx. 2048 px) para borrar EXIF/GPS/XMP/miniatura. Viajan como `msg_type = 'drawing'` con `t: 'photo'` dentro del mensaje cifrado (el servidor no distingue foto de dibujo); localmente `msg_type = 'image'`.
 - `lib/services/crypto_service.dart`: Cifrado de archivos con llave aleatoria (`encryptWithRandomKey`/`decryptWithKey`).
 - `lib/services/signal/signal_service.dart`: Publica/rota llaves, abre sesiones, cifra/descifra por contacto (serializado por contacto), número de seguridad y cambio de identidad.
 - `lib/services/signal/signal_store.dart`: Implementación persistente de los almacenes de libsignal.
@@ -40,6 +41,7 @@
 6. Un descifrado fallido no prueba nada sobre el remitente: se descarta el sobre, no se reinicia la sesión. Una identidad cambiada solo se acepta con confirmación del usuario, y se acepta exactamente la llave guardada en `pending_identity`.
 7. Guardar lo descifrado en la bóveda ANTES de cualquier paso que pueda fallar (descargar archivos, notificar): Signal no deja descifrar dos veces.
 8. Nada de Google en tiempo de ejecución salvo FCM: tipografías en `assets/fonts`, sin `google_fonts`.
+9. Toda imagen que salga del teléfono pasa por `PhotoService.sanitize`. No agregar botón de guardar en la galería.
 
 ## Estado Actual y Siguiente Fase
 - **Completado:** Fases 1, 2 y 3 (identidad E2EE, bóveda local, contactos, chat en vivo, dibujos PNG transparentes, Nudges, respaldos `.nudgebackup`, notificaciones locales en primer/segundo plano).

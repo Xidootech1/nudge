@@ -244,16 +244,22 @@ class ChatService {
       String plainText = '';
       String? fileKey;
       String? fileNonce;
+      String? kind;
       try {
         final payload = jsonDecode(utf8.decode(clear)) as Map<String, dynamic>;
         plainText = (payload['b'] as String?) ?? '';
         fileKey = payload['k'] as String?;
         fileNonce = payload['n'] as String?;
+        kind = payload['t'] as String?;
       } on FormatException {
         // Contenido ilegible: se guarda vacío en vez de perderlo en silencio.
       }
 
+      // Fotos y dibujos viajan igual ('drawing' en el servidor); solo el
+      // contenido cifrado dice cuál es, así el servidor tampoco lo sabe.
       final isDrawing = msgType == 'drawing';
+      final isPhoto = isDrawing && kind == 'photo';
+      final localType = isPhoto ? 'image' : msgType;
       final hasMedia = isDrawing &&
           mediaPath != null && mediaPath.isNotEmpty && fileKey != null && fileNonce != null;
       final pending = hasMedia ? PendingMedia(msgId, mediaPath, fileKey, fileNonce) : null;
@@ -266,8 +272,8 @@ class ChatService {
         id: msgId,
         peerId: senderId,
         senderId: senderId,
-        msgType: msgType,
-        content: isDrawing ? '[Dibujo]' : plainText,
+        msgType: localType,
+        content: isPhoto ? '[Foto]' : (isDrawing ? '[Dibujo]' : plainText),
         isMine: false,
         isRead: isInsideActiveChat,
         createdAt: createdAt,
@@ -294,7 +300,9 @@ class ChatService {
       final isNudge = msgType == 'nudge' || msgType == 'super_nudge';
       final preview = isNudge
           ? 'Te envió un zumbido'
-          : (isDrawing ? '🎨 Envió un dibujo' : plainText);
+          : isPhoto
+              ? '📷 Te envió una foto'
+              : (isDrawing ? '🎨 Envió un dibujo' : plainText);
 
       await NotificationService.instance.notifyIncoming(
         senderName: senderName,
@@ -406,10 +414,26 @@ class ChatService {
   Future<LocalMessage> sendEncryptedDrawing({
     required ContactProfile peer,
     required Uint8List pngBytes,
+  }) =>
+      _sendMedia(peer: peer, bytes: pngBytes, localType: 'drawing', label: '[Dibujo]');
+
+  /// Envía una foto ya limpia de metadatos (ver PhotoService.sanitize).
+  Future<LocalMessage> sendEncryptedPhoto({
+    required ContactProfile peer,
+    required Uint8List jpegBytes,
+  }) =>
+      _sendMedia(peer: peer, bytes: jpegBytes, localType: 'image', label: '[Foto]', kind: 'photo');
+
+  Future<LocalMessage> _sendMedia({
+    required ContactProfile peer,
+    required Uint8List bytes,
+    required String localType,
+    required String label,
+    String? kind,
   }) async {
     // Cada archivo lleva su propia llave aleatoria, que viaja dentro del
     // mensaje cifrado con Signal.
-    final encryptedFile = await _crypto.encryptWithRandomKey(pngBytes);
+    final encryptedFile = await _crypto.encryptWithRandomKey(bytes);
 
     final fileName = '${DateTime.now().millisecondsSinceEpoch}.enc';
     final storagePath = '${peer.id}/$currentUserId/$fileName';
@@ -422,7 +446,12 @@ class ChatService {
       await _sendSignal(
         peer: peer,
         msgType: 'drawing',
-        payload: {'b': '', 'k': encryptedFile.keyBase64, 'n': encryptedFile.nonceBase64},
+        payload: {
+          'b': '',
+          'k': encryptedFile.keyBase64,
+          'n': encryptedFile.nonceBase64,
+          't': ?kind,
+        },
         mediaPath: storagePath,
       );
     } catch (_) {
@@ -433,24 +462,24 @@ class ChatService {
     final nowIso = utcStamp(DateTime.now());
     final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
 
-    // El dibujo se guarda dentro de la bóveda cifrada, no como PNG suelto.
+    // El archivo se guarda dentro de la bóveda cifrada, no suelto en disco.
     await _localDb.saveMessage(
       id: localId,
       peerId: peer.id,
       senderId: currentUserId,
-      msgType: 'drawing',
-      content: '[Dibujo]',
+      msgType: localType,
+      content: label,
       isMine: true,
       createdAt: nowIso,
-      media: pngBytes,
+      media: bytes,
     );
 
     return LocalMessage(
       id: localId,
       peerId: peer.id,
       senderId: currentUserId,
-      msgType: 'drawing',
-      content: '[Dibujo]',
+      msgType: localType,
+      content: label,
       isMine: true,
       createdAt: nowIso,
     );
