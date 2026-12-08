@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -23,9 +25,34 @@ android {
         versionName = flutter.versionName
     }
 
+    // Firma propia: android/key.properties (no se sube a GitHub) con
+    // storeFile, storePassword, keyAlias y keyPassword. Sin ese archivo, el
+    // APK release se firma con la llave de pruebas y avisa al compilar.
+    val keyProps = Properties().apply {
+        val f = rootProject.file("key.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
+    val hasReleaseKey = keyProps.getProperty("storeFile") != null
+
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = file(keyProps.getProperty("storeFile"))
+                storePassword = keyProps.getProperty("storePassword")
+                keyAlias = keyProps.getProperty("keyAlias")
+                keyPassword = keyProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseKey) {
+                signingConfig = signingConfigs.getByName("release")
+            } else {
+                logger.warn("Nudge: falta android/key.properties, el APK release usa la firma de pruebas.")
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 }

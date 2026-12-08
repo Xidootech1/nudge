@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:libsignal/libsignal.dart' show LibSignalException, LibSignalErrorCode;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:cryptography/cryptography.dart' show SecretBoxAuthenticationError;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
 import 'crypto_service.dart';
@@ -22,7 +24,6 @@ class ContactProfile {
   final String subnick;
   final NudgeStatus status;
   final String? avatarUrl;
-  final String publicKey;
   final String relationStatus;
 
   const ContactProfile({
@@ -32,7 +33,6 @@ class ContactProfile {
     required this.subnick,
     required this.status,
     this.avatarUrl,
-    required this.publicKey,
     required this.relationStatus,
   });
 
@@ -44,7 +44,6 @@ class ContactProfile {
       subnick: (json['subnick'] as String?) ?? '',
       status: NudgeStatus.fromDb(json['status'] as String?),
       avatarUrl: json['avatar_url'] as String?,
-      publicKey: json['public_key'] as String,
       relationStatus: relationStatus,
     );
   }
@@ -70,11 +69,27 @@ class ChatService {
   final _identityChangedController = StreamController<String>.broadcast();
   Stream<String> get onIdentityChanged => _identityChangedController.stream;
 
+  /// Emite el id del mensaje cuyo dibujo terminó de descargarse.
+  final _mediaReadyController = StreamController<String>.broadcast();
+  Stream<String> get onMediaReady => _mediaReadyController.stream;
+
+  /// La cuenta se abrió en otro dispositivo: hay que cerrar sesión aquí.
+  final _accountMovedController = StreamController<void>.broadcast();
+  Stream<void> get onAccountMoved => _accountMovedController.stream;
+  bool _accountMoved = false;
+
   String get currentUserId => _supabase.auth.currentUser!.id;
 
-  /// Inicia o reconecta Realtime, refresca token y activa sincronización continua.
-  Future<void> startListening() async {
+  Future<void>? _starting;
+
+  /// Inicia o reconecta Realtime y la sincronización de respaldo. Si ya se
+  /// está iniciando, espera a ese mismo inicio (nunca dos relojes a la vez).
+  Future<void> startListening() =>
+      _starting ??= _start().whenComplete(() => _starting = null);
+
+  Future<void> _start() async {
     await stopListening();
+    if (_accountMoved) return;
     // Si un aviso push estaba descifrando con la app cerrada, esperar.
     await PushService.instance.waitForBackgroundWork();
 
@@ -85,6 +100,9 @@ class ChatService {
 
     try {
       await _signal.ensureReady();
+    } on AccountMovedException {
+      _onAccountMoved();
+      return;
     } catch (e) {
       debugPrint('No se pudieron publicar las llaves de Signal: $e');
     }
@@ -109,7 +127,9 @@ class ChatService {
         )
         .subscribe();
 
-    _syncTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    // Respaldo por si Realtime se cae sin avisar. Al volver de segundo plano
+    // se sincroniza de inmediato, así que no hace falta más seguido.
+    _syncTimer = Timer.periodic(const Duration(seconds: 60), (_) {
       syncPendingMessages();
     });
   }
@@ -127,9 +147,17 @@ class ChatService {
     }
   }
 
+  void _onAccountMoved() {
+    if (_accountMoved) return;
+    _accountMoved = true;
+    unawaited(stopListening());
+    _accountMovedController.add(null);
+  }
+
   /// Descarga mensajes recibidos mientras estabas fuera del chat o desconectado.
   Future<void> syncPendingMessages() async {
-    if (_supabase.auth.currentUser == null) return;
+    if (_supabase.auth.currentUser == null || _accountMoved) return;
+    await _retryPendingMedia();
     try {
       final myId = currentUserId;
       final rows = await _supabase
@@ -147,9 +175,13 @@ class ChatService {
   }
 
   /// Descifra un sobre entrante, lo guarda en SQLCipher local y lo elimina de Supabase.
+  ///
+  /// Signal solo deja abrir cada mensaje una vez, así que lo descifrado se
+  /// guarda en la bóveda ANTES de cualquier otro paso que pueda fallar (como
+  /// descargar un dibujo). El dibujo se reintenta después desde la bóveda.
   Future<void> _processAndDestroyEnvelope(dynamic row) async {
     final msgId = row['id'] as String?;
-    if (msgId == null || _processingIds.contains(msgId)) return;
+    if (msgId == null || _processingIds.contains(msgId) || _accountMoved) return;
     _processingIds.add(msgId);
 
     try {
@@ -158,92 +190,73 @@ class ChatService {
       final ciphertext = row['ciphertext'] as String;
       final nonce = row['nonce'] as String;
       final mediaPath = row['media_path'] as String?;
-      final createdAt = (row['created_at'] as String?) ?? DateTime.now().toIso8601String();
+      final createdAt = normalizeStamp(
+          (row['created_at'] as String?) ?? DateTime.now().toIso8601String());
 
-      final senderProfile = await _supabase
-          .from('profiles')
-          .select('public_key, display_name, username')
-          .eq('id', senderId)
-          .maybeSingle();
-
-      if (senderProfile == null) {
-        await _supabase.from('pending_messages').delete().eq('id', msgId);
+      // Solo se aceptan mensajes de Signal. El cifrado anterior confiaba en la
+      // llave del perfil, que el servidor podría cambiar para suplantar.
+      if (!SignalEnvelope.isSignal(nonce)) {
+        await _deleteEnvelope(msgId, mediaPath);
         return;
       }
-
-      final senderName = (senderProfile['display_name'] as String?) ??
-          (senderProfile['username'] as String?) ??
-          'Contacto';
 
       // Si el número de seguridad de este contacto cambió, sus mensajes esperan
       // en el servidor hasta que el usuario acepte la nueva llave.
       if (await _signal.hasIdentityChange(senderId)) return;
 
-      String plainText;
-      String? fileKey;
-      String? fileNonce;
-      if (SignalEnvelope.isSignal(nonce)) {
-        final Uint8List clear;
-        try {
-          clear = await _signal.decrypt(
-            senderId,
-            SignalEnvelope.typeFrom(nonce),
-            base64Decode(ciphertext),
-          );
-        } on IdentityChangedException {
-          _identityChangedController.add(senderId);
-          return;
-        } on LibSignalException catch (e) {
-          // Un mensaje que no se puede descifrar no prueba nada sobre quién lo
-          // envió: se descarta sin tocar la sesión.
-          if (e.code != LibSignalErrorCode.duplicatedMessage) {
-            debugPrint('Mensaje descartado (${e.code.name}).');
-          }
-          await _supabase.from('pending_messages').delete().eq('id', msgId);
+      final senderProfile = await _supabase
+          .from('profiles')
+          .select('display_name, username')
+          .eq('id', senderId)
+          .maybeSingle();
+      if (senderProfile == null) {
+        await _deleteEnvelope(msgId, mediaPath);
+        return;
+      }
+      final senderName = (senderProfile['display_name'] as String?) ??
+          (senderProfile['username'] as String?) ??
+          'Contacto';
+
+      final Uint8List clear;
+      try {
+        clear = await _signal.decrypt(
+          senderId,
+          SignalEnvelope.typeFrom(nonce),
+          base64Decode(ciphertext),
+        );
+      } on IdentityChangedException {
+        _identityChangedController.add(senderId);
+        return;
+      } on LibSignalException catch (e) {
+        if (e.code != LibSignalErrorCode.duplicatedMessage && !await _signal.ownsAccount()) {
+          // No era para esta llave: otro dispositivo tomó la cuenta. El sobre
+          // se deja para él.
+          _onAccountMoved();
           return;
         }
+        // Un mensaje que no se puede descifrar no prueba nada sobre quién lo
+        // envió: se descarta sin tocar la sesión.
+        debugPrint('Mensaje descartado (${e.code.name}).');
+        await _deleteEnvelope(msgId, mediaPath);
+        return;
+      }
+
+      String plainText = '';
+      String? fileKey;
+      String? fileNonce;
+      try {
         final payload = jsonDecode(utf8.decode(clear)) as Map<String, dynamic>;
         plainText = (payload['b'] as String?) ?? '';
         fileKey = payload['k'] as String?;
         fileNonce = payload['n'] as String?;
-      } else {
-        // Mensajes del cifrado anterior que aún estaban en camino.
-        plainText = await _crypto.decryptText(
-          ciphertextBase64: ciphertext,
-          nonceBase64: nonce,
-          senderPublicKeyBase64: senderProfile['public_key'] as String,
-        );
+      } on FormatException {
+        // Contenido ilegible: se guarda vacío en vez de perderlo en silencio.
       }
 
-      String? localMediaPath;
-      if (msgType == 'drawing' && mediaPath != null && mediaPath.isNotEmpty) {
-        final encryptedBytes = await _supabase.storage
-            .from('encrypted-drawings')
-            .download(mediaPath);
-
-        final pngBytes = fileKey != null && fileNonce != null
-            ? await _crypto.decryptWithKey(
-                encryptedData: encryptedBytes,
-                keyBase64: fileKey,
-                nonceBase64: fileNonce,
-              )
-            : await _crypto.decryptBytes(
-                encryptedData: encryptedBytes,
-                nonceBase64: plainText,
-                senderPublicKeyBase64: senderProfile['public_key'] as String,
-              );
-
-        final docsDir = await getApplicationDocumentsDirectory();
-        final drawingsDir = Directory(p.join(docsDir.path, 'drawings'));
-        if (!await drawingsDir.exists()) {
-          await drawingsDir.create(recursive: true);
-        }
-        final filePath = p.join(drawingsDir.path, '$msgId.png');
-        await File(filePath).writeAsBytes(pngBytes);
-        localMediaPath = filePath;
-
-        await _supabase.storage.from('encrypted-drawings').remove([mediaPath]);
-      }
+      final isDrawing = msgType == 'drawing';
+      final hasMedia = isDrawing &&
+          mediaPath != null && mediaPath.isNotEmpty && fileKey != null && fileNonce != null;
+      final pending = hasMedia ? PendingMedia(msgId, mediaPath, fileKey, fileNonce) : null;
 
       final isResumed =
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
@@ -254,11 +267,11 @@ class ChatService {
         peerId: senderId,
         senderId: senderId,
         msgType: msgType,
-        content: msgType == 'drawing' ? '[Dibujo]' : plainText,
-        localMediaPath: localMediaPath,
+        content: isDrawing ? '[Dibujo]' : plainText,
         isMine: false,
         isRead: isInsideActiveChat,
         createdAt: createdAt,
+        mediaPending: hasMedia,
       );
 
       await _localDb.saveMessage(
@@ -267,12 +280,13 @@ class ChatService {
         senderId: localMsg.senderId,
         msgType: localMsg.msgType,
         content: localMsg.content,
-        localMediaPath: localMsg.localMediaPath,
         isMine: false,
         isRead: isInsideActiveChat,
         createdAt: localMsg.createdAt,
+        pendingMedia: pending,
       );
 
+      // El archivo del dibujo se queda en el servidor hasta descargarlo.
       await _supabase.from('pending_messages').delete().eq('id', msgId);
 
       _incomingController.add(localMsg);
@@ -280,7 +294,7 @@ class ChatService {
       final isNudge = msgType == 'nudge' || msgType == 'super_nudge';
       final preview = isNudge
           ? 'Te envió un zumbido'
-          : (msgType == 'drawing' ? '🎨 Envió un dibujo' : plainText);
+          : (isDrawing ? '🎨 Envió un dibujo' : plainText);
 
       await NotificationService.instance.notifyIncoming(
         senderName: senderName,
@@ -288,10 +302,71 @@ class ChatService {
         isNudge: isNudge,
         isInsideActiveChat: isInsideActiveChat,
       );
+
+      if (pending != null) await _downloadMedia(pending);
     } catch (e) {
       debugPrint('Error procesando mensaje entrante: $e');
     } finally {
       _processingIds.remove(msgId);
+    }
+  }
+
+  Future<void> _deleteEnvelope(String msgId, String? mediaPath) async {
+    await _supabase.from('pending_messages').delete().eq('id', msgId);
+    if (mediaPath != null && mediaPath.isNotEmpty) {
+      try {
+        await _supabase.storage.from('encrypted-drawings').remove([mediaPath]);
+      } catch (_) {}
+    }
+  }
+
+  final Set<String> _downloading = {};
+
+  /// Baja, descifra y guarda un dibujo. Si falla la red se reintenta en la
+  /// siguiente sincronización; si el archivo no existe o está dañado, se da
+  /// por perdido (no hay forma de recuperarlo).
+  Future<void> _downloadMedia(PendingMedia media) async {
+    if (!_downloading.add(media.messageId)) return;
+    try {
+      final encrypted =
+          await _supabase.storage.from('encrypted-drawings').download(media.remotePath);
+      final png = await _crypto.decryptWithKey(
+        encryptedData: encrypted,
+        keyBase64: media.keyBase64,
+        nonceBase64: media.nonceBase64,
+      );
+      await _localDb.completeMedia(media.messageId, png);
+      try {
+        await _supabase.storage.from('encrypted-drawings').remove([media.remotePath]);
+      } catch (_) {}
+      _mediaReadyController.add(media.messageId);
+    } on StorageException catch (e) {
+      if (e.statusCode == '404' || e.statusCode == '400') {
+        await _localDb.completeMedia(media.messageId, null);
+        _mediaReadyController.add(media.messageId);
+      } else {
+        debugPrint('Dibujo pendiente, se reintentará: ${e.message}');
+      }
+    } on SecretBoxAuthenticationError {
+      await _localDb.completeMedia(media.messageId, null);
+      _mediaReadyController.add(media.messageId);
+    } on FormatException {
+      await _localDb.completeMedia(media.messageId, null);
+      _mediaReadyController.add(media.messageId);
+    } catch (e) {
+      debugPrint('Dibujo pendiente, se reintentará: $e');
+    } finally {
+      _downloading.remove(media.messageId);
+    }
+  }
+
+  Future<void> _retryPendingMedia() async {
+    try {
+      for (final media in await _localDb.getPendingMedia()) {
+        await _downloadMedia(media);
+      }
+    } catch (e) {
+      debugPrint('No se pudieron reintentar los dibujos: $e');
     }
   }
 
@@ -303,7 +378,7 @@ class ChatService {
   }) async {
     await _sendSignal(peer: peer, msgType: msgType, payload: {'b': plainText});
 
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = utcStamp(DateTime.now());
     final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
 
     await _localDb.saveMessage(
@@ -355,26 +430,19 @@ class ChatService {
       rethrow;
     }
 
-    final nowIso = DateTime.now().toIso8601String();
+    final nowIso = utcStamp(DateTime.now());
     final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
 
-    final docsDir = await getApplicationDocumentsDirectory();
-    final drawingsDir = Directory(p.join(docsDir.path, 'drawings'));
-    if (!await drawingsDir.exists()) {
-      await drawingsDir.create(recursive: true);
-    }
-    final localPath = p.join(drawingsDir.path, '$localId.png');
-    await File(localPath).writeAsBytes(pngBytes);
-
+    // El dibujo se guarda dentro de la bóveda cifrada, no como PNG suelto.
     await _localDb.saveMessage(
       id: localId,
       peerId: peer.id,
       senderId: currentUserId,
       msgType: 'drawing',
       content: '[Dibujo]',
-      localMediaPath: localPath,
       isMine: true,
       createdAt: nowIso,
+      media: pngBytes,
     );
 
     return LocalMessage(
@@ -383,7 +451,6 @@ class ChatService {
       senderId: currentUserId,
       msgType: 'drawing',
       content: '[Dibujo]',
-      localMediaPath: localPath,
       isMine: true,
       createdAt: nowIso,
     );
@@ -395,10 +462,16 @@ class ChatService {
     required Map<String, dynamic> payload,
     String? mediaPath,
   }) async {
-    final envelope = await _signal.encrypt(
-      peer.id,
-      Uint8List.fromList(utf8.encode(jsonEncode(payload))),
-    );
+    final SignalEnvelope envelope;
+    try {
+      envelope = await _signal.encrypt(
+        peer.id,
+        Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+      );
+    } on AccountMovedException {
+      _onAccountMoved();
+      rethrow;
+    }
     // Regla del proyecto: sin .select().single() (RLS solo deja leer al destinatario).
     await _supabase.from('pending_messages').insert({
       'sender_id': currentUserId,
@@ -420,6 +493,60 @@ class ChatService {
   Future<void> acceptIdentityChange(String peerId) async {
     await _signal.acceptIdentityChange(peerId);
     await syncPendingMessages();
+  }
+
+  static const _pendingUsernameKey = 'nudge_pending_username';
+
+  Future<bool> hasMyProfile() async {
+    final row = await _supabase.from('profiles').select('id').eq('id', currentUserId).maybeSingle();
+    return row != null;
+  }
+
+  /// El @usuario elegido al registrarse si hubo que confirmar el correo antes.
+  Future<String?> pendingUsername() =>
+      const FlutterSecureStorage().read(key: _pendingUsernameKey);
+
+  Future<void> rememberPendingUsername(String username) =>
+      const FlutterSecureStorage().write(key: _pendingUsernameKey, value: username);
+
+  /// `null` si el @usuario es válido; si no, el motivo.
+  static String? validateUsername(String username) {
+    if (username.length < 3 || username.length > 24 || username.contains(' ')) {
+      return 'El usuario debe tener entre 3 y 24 caracteres sin espacios.';
+    }
+    return null;
+  }
+
+  static String cleanUsername(String raw) => raw.trim().toLowerCase().replaceAll('@', '');
+
+  /// Crea el perfil de la cuenta con sesión iniciada.
+  Future<void> createMyProfile({
+    required String username,
+    String displayName = '',
+    NudgeStatus status = NudgeStatus.available,
+  }) async {
+    final clean = cleanUsername(username);
+    final invalid = validateUsername(clean);
+    if (invalid != null) throw Exception(invalid);
+    final taken = await _supabase
+        .from('profiles')
+        .select('id')
+        .eq('username', clean)
+        .neq('id', currentUserId)
+        .maybeSingle();
+    if (taken != null) throw Exception('@$clean ya está en uso.');
+
+    final random = Random.secure();
+    await _supabase.from('profiles').upsert({
+      'id': currentUserId,
+      'username': clean,
+      'display_name': displayName.trim().isEmpty ? clean : displayName.trim(),
+      'status': status.dbValue,
+      // Columna del cifrado anterior; ya no se usa para nada.
+      'public_key': base64Encode(List<int>.generate(32, (_) => random.nextInt(256))),
+      'updated_at': utcStamp(DateTime.now()),
+    });
+    await const FlutterSecureStorage().delete(key: _pendingUsernameKey);
   }
 
   /// Obtiene mi perfil actual.
@@ -563,19 +690,39 @@ class ChatService {
     });
   }
 
+  /// Cierra sesión en este teléfono. Si [accountMoved], la cuenta se abrió en
+  /// otro dispositivo: se olvida la identidad de aquí para que, si vuelves a
+  /// entrar, este teléfono la recupere con una llave nueva.
+  Future<void> signOut({bool accountMoved = false}) async {
+    await stopListening();
+    await PushService.instance.unregister();
+    if (accountMoved) {
+      await _signal.reset();
+    } else {
+      _signal.forgetSessionCache();
+    }
+    await _localDb.close();
+    _accountMoved = false;
+    await _supabase.auth.signOut();
+  }
+
   /// Ejecuta la Edge Function `delete-account` y limpia toda la bóveda local y llaves.
   Future<void> deleteAccountPermanently() async {
     await stopListening();
+    await PushService.instance.unregister();
     final response = await _supabase.functions.invoke('delete-account');
     if (response.status != 200) {
       throw Exception('No se pudo eliminar la cuenta en el servidor.');
     }
 
-    await PushService.instance.unregister();
     await _signal.reset();
     await _localDb.wipeLocalVault();
-    const secureStorage = FlutterSecureStorage();
-    await secureStorage.deleteAll();
+    // Dibujos sueltos de versiones anteriores, si quedara alguno.
+    final legacyDrawings =
+        Directory(p.join((await getApplicationDocumentsDirectory()).path, 'drawings'));
+    if (await legacyDrawings.exists()) await legacyDrawings.delete(recursive: true);
+    // Solo lo de esta cuenta: otras cuentas del teléfono conservan su bóveda.
+    await const FlutterSecureStorage().delete(key: 'nudge_x25519_private_key');
     await _supabase.auth.signOut();
   }
 }

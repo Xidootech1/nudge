@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:libsignal/libsignal.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../local_db_service.dart';
 
@@ -25,12 +26,46 @@ class SignalStore
   SignalStore._();
   static final SignalStore instance = SignalStore._();
 
-  static const _identityKey = 'nudge_signal_identity_v1';
-  static const _registrationKey = 'nudge_signal_registration_id_v1';
+  // Cada cuenta del teléfono tiene su propia identidad.
+  static const _legacyIdentityKey = 'nudge_signal_identity_v1';
+  static const _legacyRegistrationKey = 'nudge_signal_registration_id_v1';
+  static const _legacyOwnerKey = 'nudge_signal_owner_v1';
   final _secure = const FlutterSecureStorage();
 
   IdentityKeyPair? _identity;
   int? _registrationId;
+  String? _cachedFor;
+
+  /// Solo para pruebas: cuenta fija sin Supabase.
+  static String? debugUserId;
+
+  String get _uid {
+    final id = debugUserId ?? Supabase.instance.client.auth.currentUser?.id;
+    if (id == null) throw StateError('No hay sesión iniciada.');
+    if (_cachedFor != id) {
+      _identity = null;
+      _registrationId = null;
+      _cachedFor = id;
+    }
+    return id;
+  }
+
+  String get _identityKey => '${_legacyIdentityKey}_$_uid';
+  String get _registrationKey => '${_legacyRegistrationKey}_$_uid';
+
+  /// La identidad de versiones anteriores (una por teléfono) pasa a la cuenta
+  /// que la creó.
+  Future<void> _adoptLegacyIdentity() async {
+    if (await _secure.read(key: _identityKey) != null) return;
+    final legacy = await _secure.read(key: _legacyIdentityKey);
+    if (legacy == null || await _secure.read(key: _legacyOwnerKey) != _uid) return;
+    final reg = await _secure.read(key: _legacyRegistrationKey);
+    await _secure.write(key: _identityKey, value: legacy);
+    if (reg != null) await _secure.write(key: _registrationKey, value: reg);
+    for (final k in [_legacyIdentityKey, _legacyRegistrationKey, _legacyOwnerKey]) {
+      await _secure.delete(key: k);
+    }
+  }
 
   Future<Database> get _db => LocalDbService.instance.database;
 
@@ -42,8 +77,10 @@ class SignalStore
   // ───────────────────────── Identidad propia ─────────────────────────
 
   /// `true` si este teléfono ya tiene identidad Signal.
-  Future<bool> hasLocalIdentity() async =>
-      (await _secure.read(key: _identityKey)) != null;
+  Future<bool> hasLocalIdentity() async {
+    await _adoptLegacyIdentity();
+    return (await _secure.read(key: _identityKey)) != null;
+  }
 
   /// Crea una identidad nueva. Borra sesiones y pre-llaves anteriores,
   /// porque ya no corresponden a la nueva llave.
@@ -79,16 +116,18 @@ class SignalStore
 
   @override
   Future<IdentityKeyPair> getIdentityKeyPair() async {
+    final key = _identityKey; // cambia el caché si cambió la cuenta
     if (_identity != null) return _identity!;
-    final raw = await _secure.read(key: _identityKey);
+    final raw = await _secure.read(key: key);
     if (raw == null) throw StateError('Este teléfono no tiene identidad Signal.');
     return _identity = IdentityKeyPair.deserialize(bytes: base64Decode(raw));
   }
 
   @override
   Future<int> getLocalRegistrationId() async {
+    final key = _registrationKey;
     if (_registrationId != null) return _registrationId!;
-    final raw = await _secure.read(key: _registrationKey);
+    final raw = await _secure.read(key: key);
     if (raw == null) throw StateError('Este teléfono no tiene identidad Signal.');
     return _registrationId = int.parse(raw);
   }
@@ -119,7 +158,7 @@ class SignalStore
     }
     await db.insert(
       'signal_identities',
-      {'address': key, 'identity': bytes, 'pending': null},
+      {'address': key, 'identity': bytes, 'pending': null, 'pending_identity': null},
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
     return true;
@@ -137,15 +176,25 @@ class SignalStore
     return stored == null || _sameBytes(stored.serialize(), identityKey.serialize());
   }
 
-  /// Registra que un contacto presentó una llave distinta a la guardada.
+  /// Registra que un contacto presentó [newIdentity], distinta a la guardada.
   /// No se confía en ella hasta que el usuario la acepte.
-  Future<void> markIdentityChanged(String peerId) async {
+  Future<void> markIdentityChanged(String peerId, Uint8List newIdentity) async {
     await (await _db).update(
       'signal_identities',
-      {'pending': 1},
+      {'pending': 1, 'pending_identity': newIdentity},
       where: 'address = ?',
       whereArgs: ['$peerId.1'],
     );
+  }
+
+  /// La llave nueva que espera aceptación, para mostrar su número de seguridad.
+  Future<PublicKey?> pendingIdentity(String peerId) async {
+    final rows = await (await _db).query('signal_identities',
+        columns: ['pending_identity'],
+        where: 'address = ? AND pending = 1',
+        whereArgs: ['$peerId.1']);
+    final raw = rows.isEmpty ? null : rows.first['pending_identity'] as Uint8List?;
+    return raw == null ? null : PublicKey.deserialize(bytes: raw);
   }
 
   Future<bool> hasIdentityChange(String peerId) async {
@@ -154,12 +203,21 @@ class SignalStore
     return rows.isNotEmpty;
   }
 
-  /// El usuario aceptó la nueva identidad del contacto: se olvidan la llave y la
-  /// sesión anteriores, y el siguiente mensaje inicia una sesión nueva.
+  /// El usuario aceptó la llave nueva del contacto: se confía exactamente en
+  /// esa (la que vio en el número de seguridad), y se olvida la sesión anterior.
   Future<void> acceptIdentityChange(String peerId) async {
     final db = await _db;
     await db.transaction((txn) async {
-      await txn.delete('signal_identities', where: 'address = ?', whereArgs: ['$peerId.1']);
+      final rows = await txn.query('signal_identities',
+          columns: ['pending_identity'], where: 'address = ?', whereArgs: ['$peerId.1']);
+      final pending = rows.isEmpty ? null : rows.first['pending_identity'] as Uint8List?;
+      if (pending == null) {
+        await txn.delete('signal_identities', where: 'address = ?', whereArgs: ['$peerId.1']);
+      } else {
+        await txn.update('signal_identities',
+            {'identity': pending, 'pending': null, 'pending_identity': null},
+            where: 'address = ?', whereArgs: ['$peerId.1']);
+      }
       await txn.delete('signal_sessions', where: 'address LIKE ?', whereArgs: ['$peerId.%']);
     });
   }

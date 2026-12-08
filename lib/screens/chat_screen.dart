@@ -1,10 +1,8 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:vibration/vibration.dart';
 import '../core/theme.dart';
 import '../services/chat_service.dart';
@@ -104,7 +102,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
               const SizedBox(height: 16),
               SelectableText(
                 _formatSafetyNumber(number),
-                style: GoogleFonts.ibmPlexMono(fontSize: 16, fontWeight: FontWeight.w600),
+                style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 16, fontWeight: FontWeight.w600),
               ),
             ],
           ],
@@ -246,6 +244,8 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       setState(() => _messages.add(sent));
       _scrollToBottom();
     } catch (e) {
+      // Que no se pierda lo escrito si no se pudo enviar.
+      if (_msgCtrl.text.isEmpty) _msgCtrl.text = text;
       _handleSendError(e, 'texto');
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -254,6 +254,8 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
 
   Future<void> _sendNudge() async {
     if (_nudgeCooldown > 0) return;
+    // Bloquea toques repetidos mientras se envía.
+    setState(() => _nudgeCooldown = 5);
 
     try {
       final sent = await _chat.sendEncryptedText(
@@ -285,6 +287,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
         });
       });
     } catch (e) {
+      if (mounted) setState(() => _nudgeCooldown = 0);
       _handleSendError(e, 'Nudge');
     }
   }
@@ -354,7 +357,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                 ),
                 child: Center(
                   child: Text(
-                    peer.displayName.substring(0, 1).toUpperCase(),
+                    initialOf(peer.displayName),
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       color: peer.status.color,
@@ -395,7 +398,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                 icon: const Icon(Icons.bolt_rounded, size: 18),
                 label: Text(
                   _nudgeCooldown > 0 ? '${_nudgeCooldown}s' : 'Nudge',
-                  style: GoogleFonts.ibmPlexMono(fontSize: 12, fontWeight: FontWeight.w600),
+                  style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
             ),
@@ -410,7 +413,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                       child: Text(
                         'Chat cifrado de extremo a extremo.\nNada se guarda en el servidor.',
                         textAlign: TextAlign.center,
-                        style: GoogleFonts.ibmPlexMono(
+                        style: TextStyle(fontFamily: NudgeTheme.mono, 
                           fontSize: 12,
                           color: const Color(0xFF8A8D96),
                         ),
@@ -449,7 +452,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
               msg.isMine
                   ? '⚡ Enviaste un Nudge'
                   : '⚡ ${widget.peer.displayName} te envió un Nudge',
-              style: GoogleFonts.ibmPlexMono(
+              style: TextStyle(fontFamily: NudgeTheme.mono, 
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
                 color: NudgeTheme.accent,
@@ -464,8 +467,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     final crossAlign = msg.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
 
     // 2. Dibujo PNG transparente flotante (sin fondo ni borde)
-    if (msg.msgType == 'drawing' && msg.localMediaPath != null) {
-      final file = File(msg.localMediaPath!);
+    if (msg.msgType == 'drawing') {
       return Align(
         alignment: align,
         child: Padding(
@@ -473,17 +475,11 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
           child: Column(
             crossAxisAlignment: crossAlign,
             children: [
-              if (file.existsSync())
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 220, maxHeight: 220),
-                  child: Image.file(file, fit: BoxFit.contain),
-                )
-              else
-                const Text('[Dibujo no disponible]'),
+              _DrawingImage(key: ValueKey(msg.id), messageId: msg.id),
               const SizedBox(height: 2),
               Text(
                 _formatTime(msg.createdAt),
-                style: GoogleFonts.ibmPlexMono(fontSize: 10, color: const Color(0xFF8A8D96)),
+                style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 10, color: const Color(0xFF8A8D96)),
               ),
             ],
           ),
@@ -531,7 +527,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
             const SizedBox(height: 4),
             Text(
               _formatTime(msg.createdAt),
-              style: GoogleFonts.ibmPlexMono(
+              style: TextStyle(fontFamily: NudgeTheme.mono, 
                 fontSize: 10,
                 color: msg.isMine ? Colors.white60 : const Color(0xFF8A8D96),
               ),
@@ -688,7 +684,7 @@ class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
                 children: [
                   Text(
                     'DIBUJO LIBRE // PNG',
-                    style: GoogleFonts.ibmPlexMono(fontSize: 12, fontWeight: FontWeight.w600),
+                    style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 12, fontWeight: FontWeight.w600),
                   ),
                   Row(
                     children: [
@@ -829,4 +825,58 @@ class _SketchPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SketchPainter oldDelegate) => true;
+}
+
+/// Dibujo guardado en la bóveda cifrada. Si aún se descarga, se actualiza
+/// solo cuando termina.
+class _DrawingImage extends StatefulWidget {
+  const _DrawingImage({super.key, required this.messageId});
+  final String messageId;
+
+  @override
+  State<_DrawingImage> createState() => _DrawingImageState();
+}
+
+class _DrawingImageState extends State<_DrawingImage> {
+  Uint8List? _bytes;
+  bool _pending = false;
+  StreamSubscription<String>? _readySub;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _readySub = ChatService.instance.onMediaReady
+        .where((id) => id == widget.messageId)
+        .listen((_) => _load());
+  }
+
+  Future<void> _load() async {
+    final db = LocalDbService.instance;
+    final bytes = await db.getMedia(widget.messageId);
+    final pending = bytes == null && await db.isMediaPending(widget.messageId);
+    if (!mounted) return;
+    setState(() {
+      _bytes = bytes;
+      _pending = pending;
+    });
+  }
+
+  @override
+  void dispose() {
+    _readySub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    if (bytes != null) {
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 220, maxHeight: 220),
+        child: Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true),
+      );
+    }
+    return Text(_pending ? '[Descargando dibujo…]' : '[Dibujo no disponible]');
+  }
 }

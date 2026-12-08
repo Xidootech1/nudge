@@ -40,7 +40,7 @@ stable
 security definer
 set search_path = public
 as $$
-  select exists (
+  select auth.uid() in (a, b) and exists (
     select 1 from public.contacts c
     where c.status = 'accepted'
       and ((c.user_id = a and c.contact_id = b) or (c.user_id = b and c.contact_id = a))
