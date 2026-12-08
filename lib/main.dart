@@ -1,0 +1,75 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'core/theme.dart';
+import 'screens/contacts_screen.dart';
+import 'screens/login_screen.dart';
+import 'services/chat_service.dart';
+import 'services/notification_service.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  await Supabase.initialize(
+    url: const String.fromEnvironment('SUPABASE_URL'),
+    anonKey: const String.fromEnvironment('SUPABASE_ANON_KEY'),
+  );
+
+  await NotificationService.instance.init();
+  runApp(const NudgeApp());
+}
+
+class NudgeApp extends StatefulWidget {
+  const NudgeApp({super.key});
+
+  @override
+  State<NudgeApp> createState() => _NudgeAppState();
+}
+
+class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
+  ThemeMode _themeMode = ThemeMode.dark;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (Supabase.instance.client.auth.currentSession == null) return;
+    if (state == AppLifecycleState.resumed) {
+      ChatService.instance.startListening();
+    } else if (state == AppLifecycleState.paused) {
+      ChatService.instance.pauseForegroundSync();
+    }
+  }
+
+  void _toggleTheme() {
+    setState(() {
+      _themeMode =
+          _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasSession = Supabase.instance.client.auth.currentSession != null;
+
+    return MaterialApp(
+      title: 'Nudge',
+      debugShowCheckedModeBanner: false,
+      themeMode: _themeMode,
+      theme: NudgeTheme.light,
+      darkTheme: NudgeTheme.dark,
+      home: hasSession
+          ? ContactsScreen(onToggleTheme: _toggleTheme)
+          : LoginScreen(onToggleTheme: _toggleTheme),
+    );
+  }
+}

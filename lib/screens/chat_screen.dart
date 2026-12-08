@@ -1,0 +1,701 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:vibration/vibration.dart';
+import '../core/theme.dart';
+import '../services/chat_service.dart';
+import '../services/local_db_service.dart';
+
+class DrawingStroke {
+  final List<Offset> points;
+  final Color color;
+  final double width;
+
+  const DrawingStroke({
+    required this.points,
+    required this.color,
+    required this.width,
+  });
+}
+
+class ChatScreen extends StatefulWidget {
+  final ContactProfile peer;
+  const ChatScreen({super.key, required this.peer});
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateMixin {
+  final _chat = ChatService.instance;
+  final _localDb = LocalDbService.instance;
+  final _msgCtrl = TextEditingController();
+  final _scrollCtrl = ScrollController();
+
+  List<LocalMessage> _messages = [];
+  StreamSubscription<LocalMessage>? _sub;
+  late AnimationController _shakeCtrl;
+
+  bool _sending = false;
+  int _nudgeCooldown = 0;
+  Timer? _cooldownTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _chat.activeChatPeerId = widget.peer.id;
+    _localDb.markChatAsRead(widget.peer.id);
+
+    _shakeCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 520),
+    );
+    _loadHistory();
+    _listenIncoming();
+    _chat.syncPendingMessages();
+  }
+
+  @override
+  void dispose() {
+    if (_chat.activeChatPeerId == widget.peer.id) {
+      _chat.activeChatPeerId = null;
+    }
+    _sub?.cancel();
+    _cooldownTimer?.cancel();
+    _shakeCtrl.dispose();
+    _msgCtrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadHistory() async {
+    final history = await _localDb.getMessages(widget.peer.id);
+    if (!mounted) return;
+    setState(() => _messages = history);
+    _scrollToBottom();
+  }
+
+  void _listenIncoming() {
+    _sub = _chat.onMessageReceived.listen((msg) {
+      if (msg.peerId != widget.peer.id || !mounted) return;
+      _localDb.markChatAsRead(widget.peer.id);
+      setState(() => _messages.add(msg));
+      _scrollToBottom();
+
+      if (msg.msgType == 'nudge' || msg.msgType == 'super_nudge') {
+        _triggerPhysicalNudge();
+      }
+    });
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent + 120,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  Future<void> _triggerPhysicalNudge() async {
+    _shakeCtrl.forward(from: 0);
+    if (await Vibration.hasVibrator()) {
+      Vibration.vibrate(pattern: [0, 90, 50, 140, 50, 200]);
+    }
+  }
+
+  Future<void> _sendText() async {
+    final text = _msgCtrl.text.trim();
+    if (text.isEmpty || _sending) return;
+
+    _msgCtrl.clear();
+    setState(() => _sending = true);
+
+    try {
+      final sent = await _chat.sendEncryptedText(
+        peer: widget.peer,
+        plainText: text,
+      );
+      if (!mounted) return;
+      setState(() => _messages.add(sent));
+      _scrollToBottom();
+    } catch (e) {
+      _snack('Error texto: $e');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _sendNudge() async {
+    if (_nudgeCooldown > 0) return;
+
+    try {
+      final sent = await _chat.sendEncryptedText(
+        peer: widget.peer,
+        plainText: 'NUDGE',
+        msgType: 'nudge',
+      );
+      if (!mounted) return;
+      setState(() {
+        _messages.add(sent);
+        _nudgeCooldown = 5;
+      });
+      _scrollToBottom();
+      _triggerPhysicalNudge();
+
+      _cooldownTimer?.cancel();
+      _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
+        setState(() {
+          if (_nudgeCooldown > 1) {
+            _nudgeCooldown--;
+          } else {
+            _nudgeCooldown = 0;
+            timer.cancel();
+          }
+        });
+      });
+    } catch (e) {
+      _snack('Error Nudge: $e');
+    }
+  }
+
+  Future<void> _openDrawingPad() async {
+    final pngBytes = await showModalBottomSheet<Uint8List>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const _DrawingCanvasSheet(),
+    );
+
+    if (pngBytes == null || pngBytes.isEmpty) return;
+
+    setState(() => _sending = true);
+    try {
+      final sent = await _chat.sendEncryptedDrawing(
+        peer: widget.peer,
+        pngBytes: pngBytes,
+      );
+      if (!mounted) return;
+      setState(() => _messages.add(sent));
+      _scrollToBottom();
+    } catch (e) {
+      _snack('Error dibujo: $e');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  String _formatTime(String iso) {
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return '';
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final peer = widget.peer;
+
+    return AnimatedBuilder(
+      animation: _shakeCtrl,
+      builder: (context, child) {
+        final progress = _shakeCtrl.value;
+        final dx = math.sin(progress * math.pi * 10) * 10 * (1 - progress);
+        return Transform.translate(offset: Offset(dx, 0), child: child);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          titleSpacing: 0,
+          title: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: peer.status.color, width: 2),
+                ),
+                child: Center(
+                  child: Text(
+                    peer.displayName.substring(0, 1).toUpperCase(),
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: peer.status.color,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      peer.displayName,
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      peer.subnick.isNotEmpty ? peer.subnick : peer.status.label,
+                      style: TextStyle(fontSize: 11, color: peer.status.color),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: FilledButton.tonalIcon(
+                onPressed: _nudgeCooldown > 0 ? null : _sendNudge,
+                icon: const Icon(Icons.bolt_rounded, size: 18),
+                label: Text(
+                  _nudgeCooldown > 0 ? '${_nudgeCooldown}s' : 'Nudge',
+                  style: GoogleFonts.ibmPlexMono(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ],
+        ),
+        body: Column(
+          children: [
+            Expanded(
+              child: _messages.isEmpty
+                  ? Center(
+                      child: Text(
+                        'Chat cifrado de extremo a extremo.\nNada se guarda en el servidor.',
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.ibmPlexMono(
+                          fontSize: 12,
+                          color: const Color(0xFF8A8D96),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                      itemCount: _messages.length,
+                      itemBuilder: (context, index) {
+                        return _buildMessageItem(_messages[index], isDark);
+                      },
+                    ),
+            ),
+            _buildComposer(isDark),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageItem(LocalMessage msg, bool isDark) {
+    if (msg.msgType == 'nudge' || msg.msgType == 'super_nudge') {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: NudgeTheme.accent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(color: NudgeTheme.accent.withValues(alpha: 0.4)),
+            ),
+            child: Text(
+              msg.isMine
+                  ? '⚡ Enviaste un Nudge'
+                  : '⚡ ${widget.peer.displayName} te envió un Nudge',
+              style: GoogleFonts.ibmPlexMono(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: NudgeTheme.accent,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final align = msg.isMine ? Alignment.centerRight : Alignment.centerLeft;
+    final crossAlign = msg.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
+
+    if (msg.msgType == 'drawing' && msg.localMediaPath != null) {
+      final file = File(msg.localMediaPath!);
+      return Align(
+        alignment: align,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            crossAxisAlignment: crossAlign,
+            children: [
+              if (file.existsSync())
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220, maxHeight: 220),
+                  child: Image.file(file, fit: BoxFit.contain),
+                )
+              else
+                const Text('[Dibujo no disponible]'),
+              const SizedBox(height: 2),
+              Text(
+                _formatTime(msg.createdAt),
+                style: GoogleFonts.ibmPlexMono(fontSize: 10, color: const Color(0xFF8A8D96)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final bubbleColor = msg.isMine
+        ? (isDark ? const Color(0xFF1F242D) : const Color(0xFF121214))
+        : (isDark ? const Color(0xFF16181D) : Colors.white);
+    final textColor = msg.isMine
+        ? Colors.white
+        : (isDark ? const Color(0xFFF4F4F4) : const Color(0xFF121214));
+
+    return Align(
+      alignment: align,
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.74,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: bubbleColor,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(16),
+            topRight: const Radius.circular(16),
+            bottomLeft: Radius.circular(msg.isMine ? 16 : 4),
+            bottomRight: Radius.circular(msg.isMine ? 4 : 16),
+          ),
+          border: Border.all(
+            color: msg.isMine
+                ? NudgeTheme.accent.withValues(alpha: 0.35)
+                : (isDark ? const Color(0xFF26262A) : const Color(0xFFE2E2E6)),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: crossAlign,
+          children: [
+            Text(
+              msg.content,
+              style: TextStyle(color: textColor, fontSize: 14.5, height: 1.35),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _formatTime(msg.createdAt),
+              style: GoogleFonts.ibmPlexMono(
+                fontSize: 10,
+                color: msg.isMine ? Colors.white60 : const Color(0xFF8A8D96),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildComposer(bool isDark) {
+    return SafeArea(
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF0C0D10) : const Color(0xFFF4F3EF),
+          border: Border(
+            top: BorderSide(
+              color: isDark ? const Color(0xFF26262A) : const Color(0xFFE2E2E6),
+            ),
+          ),
+        ),
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: _sending ? null : _openDrawingPad,
+              icon: const Icon(Icons.brush_rounded),
+              tooltip: 'Dibujo libre PNG',
+            ),
+            Expanded(
+              child: TextField(
+                controller: _msgCtrl,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _sendText(),
+                decoration: const InputDecoration(
+                  hintText: 'Mensaje cifrado...',
+                  contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              onPressed: _sending ? null : _sendText,
+              icon: const Icon(Icons.send_rounded),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DrawingCanvasSheet extends StatefulWidget {
+  const _DrawingCanvasSheet();
+
+  @override
+  State<_DrawingCanvasSheet> createState() => _DrawingCanvasSheetState();
+}
+
+class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
+  final List<DrawingStroke> _strokes = [];
+  List<Offset> _currentPoints = [];
+  Color _selectedColor = const Color(0xFF00D4FF);
+  double _strokeWidth = 4.5;
+  Size _canvasSize = Size.zero;
+
+  static const _palette = [
+    Color(0xFF00D4FF),
+    Color(0xFFF4F4F4),
+    Color(0xFF121214),
+    Color(0xFF2EE66B),
+    Color(0xFFFFB020),
+    Color(0xFFFF3B5C),
+  ];
+
+  Future<void> _exportCroppedPng() async {
+    if (_strokes.isEmpty || _canvasSize == Size.zero) return;
+
+    double minX = double.infinity;
+    double minY = double.infinity;
+    double maxX = double.negativeInfinity;
+    double maxY = double.negativeInfinity;
+
+    for (final stroke in _strokes) {
+      final pad = stroke.width + 6;
+      for (final pt in stroke.points) {
+        if (pt.dx - pad < minX) minX = pt.dx - pad;
+        if (pt.dy - pad < minY) minY = pt.dy - pad;
+        if (pt.dx + pad > maxX) maxX = pt.dx + pad;
+        if (pt.dy + pad > maxY) maxY = pt.dy + pad;
+      }
+    }
+
+    minX = minX.clamp(0.0, _canvasSize.width);
+    minY = minY.clamp(0.0, _canvasSize.height);
+    maxX = maxX.clamp(0.0, _canvasSize.width);
+    maxY = maxY.clamp(0.0, _canvasSize.height);
+
+    final cropW = (maxX - minX).ceil();
+    final cropH = (maxY - minY).ceil();
+    if (cropW <= 2 || cropH <= 2) return;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.translate(-minX, -minY);
+
+    for (final stroke in _strokes) {
+      final paint = Paint()
+        ..color = stroke.color
+        ..strokeWidth = stroke.width
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+
+      if (stroke.points.length == 1) {
+        canvas.drawCircle(stroke.points.first, stroke.width / 2, paint..style = PaintingStyle.fill);
+      } else {
+        final path = Path()..moveTo(stroke.points.first.dx, stroke.points.first.dy);
+        for (int i = 1; i < stroke.points.length; i++) {
+          path.lineTo(stroke.points[i].dx, stroke.points[i].dy);
+        }
+        canvas.drawPath(path, paint);
+      }
+    }
+
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(cropW, cropH);
+    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+
+    if (!mounted || byteData == null) return;
+    Navigator.of(context).pop(byteData.buffer.asUint8List());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.68,
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF16181D) : const Color(0xFFF4F3EF),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'DIBUJO LIBRE // PNG',
+                    style: GoogleFonts.ibmPlexMono(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  Row(
+                    children: [
+                      IconButton(
+                        onPressed: _strokes.isEmpty
+                            ? null
+                            : () => setState(() => _strokes.removeLast()),
+                        icon: const Icon(Icons.undo_rounded),
+                        tooltip: 'Deshacer',
+                      ),
+                      IconButton(
+                        onPressed: _strokes.isEmpty
+                            ? null
+                            : () => setState(() => _strokes.clear()),
+                        icon: const Icon(Icons.delete_outline),
+                        tooltip: 'Limpiar',
+                      ),
+                      FilledButton.icon(
+                        onPressed: _strokes.isEmpty ? null : _exportCroppedPng,
+                        icon: const Icon(Icons.send_rounded, size: 16),
+                        label: const Text('Enviar'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: _palette.map((c) {
+                      final active = c == _selectedColor;
+                      return GestureDetector(
+                        onTap: () => setState(() => _selectedColor = c),
+                        child: Container(
+                          margin: const EdgeInsets.only(right: 10),
+                          width: 26,
+                          height: 26,
+                          decoration: BoxDecoration(
+                            color: c,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: active ? NudgeTheme.accent : Colors.grey.withValues(alpha: 0.4),
+                              width: active ? 3 : 1,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  SegmentedButton<double>(
+                    segments: const [
+                      ButtonSegment(value: 3.0, label: Text('Fino')),
+                      ButtonSegment(value: 6.5, label: Text('Medio')),
+                      ButtonSegment(value: 11.0, label: Text('Grueso')),
+                    ],
+                    selected: {_strokeWidth},
+                    onSelectionChanged: (s) => setState(() => _strokeWidth = s.first),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Container(
+                margin: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF0C0D10) : Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: isDark ? const Color(0xFF26262A) : const Color(0xFFE2E2E6),
+                  ),
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    _canvasSize = Size(constraints.maxWidth, constraints.maxHeight);
+                    return GestureDetector(
+                      onPanStart: (details) {
+                        setState(() {
+                          _currentPoints = [details.localPosition];
+                          _strokes.add(
+                            DrawingStroke(
+                              points: _currentPoints,
+                              color: _selectedColor,
+                              width: _strokeWidth,
+                            ),
+                          );
+                        });
+                      },
+                      onPanUpdate: (details) {
+                        setState(() {
+                          _currentPoints.add(details.localPosition);
+                        });
+                      },
+                      child: CustomPaint(
+                        painter: _SketchPainter(_strokes),
+                        size: Size.infinite,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SketchPainter extends CustomPainter {
+  final List<DrawingStroke> strokes;
+  const _SketchPainter(this.strokes);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final stroke in strokes) {
+      final paint = Paint()
+        ..color = stroke.color
+        ..strokeWidth = stroke.width
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+
+      if (stroke.points.length == 1) {
+        canvas.drawCircle(stroke.points.first, stroke.width / 2, paint..style = PaintingStyle.fill);
+      } else {
+        final path = Path()..moveTo(stroke.points.first.dx, stroke.points.first.dy);
+        for (int i = 1; i < stroke.points.length; i++) {
+          path.lineTo(stroke.points[i].dx, stroke.points[i].dy);
+        }
+        canvas.drawPath(path, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SketchPainter oldDelegate) => true;
+}
