@@ -86,6 +86,27 @@ void main() {
     );
   });
 
+  test('el modo elegido queda en disco antes de reiniciar', () async {
+    final dir = await Directory.systemTemp.createTemp('nudge_tor');
+    TorConnection.debugDir = dir;
+    addTearDown(() {
+      TorConnection.debugDir = null;
+      dir.deleteSync(recursive: true);
+    });
+    final tor = TorConnection.instance;
+    expect(await tor.mode(), TorMode.off);
+
+    await tor.save(TorMode.custom, bridgesText: 'Bridge obfs4 1.2.3.4:443 ABC cert=x');
+    expect(await tor.mode(), TorMode.custom);
+    expect(await tor.customBridges(), ['obfs4 1.2.3.4:443 ABC cert=x']);
+
+    // Volver a lo normal no borra los puentes guardados.
+    await tor.save(TorMode.off);
+    expect(await tor.mode(), TorMode.off);
+    expect(await tor.customBridges(), ['obfs4 1.2.3.4:443 ABC cert=x']);
+    expect(File('${dir.path}/nudge_connection.json.tmp').existsSync(), isFalse);
+  });
+
   test('los errores de red se distinguen de los de la cuenta', () {
     expect(isNetworkError(const SocketException('sin red')), isTrue);
     expect(isNetworkError(TimeoutException('lento')), isTrue);

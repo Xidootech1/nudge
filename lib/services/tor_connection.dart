@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:http/http.dart' show ClientException;
 import 'package:socks5_proxy/socks_client.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show AuthRetryableFetchException;
@@ -34,9 +36,25 @@ class TorConnection {
   static final TorConnection instance = TorConnection._();
 
   static const _channel = MethodChannel('nudge/tor');
-  static const _modeKey = 'nudge_tor_mode';
-  static const _bridgesKey = 'nudge_tor_bridges';
-  final _storage = const FlutterSecureStorage();
+
+  @visibleForTesting
+  static Directory? debugDir;
+
+  /// El modo se guarda en un archivo propio de la app y se espera a que
+  /// llegue al disco: la app se reinicia justo después de guardar, y
+  /// flutter_secure_storage escribe en diferido (se perdía el cambio).
+  Future<File> _file() async =>
+      File('${(debugDir ?? await getApplicationSupportDirectory()).path}/nudge_connection.json');
+
+  Future<Map<String, Object?>> _read() async {
+    try {
+      final f = await _file();
+      if (!await f.exists()) return const {};
+      return (jsonDecode(await f.readAsString()) as Map).cast<String, Object?>();
+    } catch (_) {
+      return const {};
+    }
+  }
 
   /// Puerto SOCKS local de Tor cuando ya está conectado.
   int? socksPort;
@@ -44,20 +62,24 @@ class TorConnection {
   bool get isActive => socksPort != null;
 
   Future<TorMode> mode() async {
-    final raw = await _storage.read(key: _modeKey);
+    final raw = (await _read())['mode'];
     return TorMode.values.firstWhere((m) => m.name == raw, orElse: () => TorMode.off);
   }
 
-  Future<List<String>> customBridges() async {
-    final raw = await _storage.read(key: _bridgesKey);
-    return raw == null ? const [] : parseBridges(raw);
-  }
+  Future<List<String>> customBridges() async =>
+      ((await _read())['bridges'] as List?)?.cast<String>() ?? const [];
 
+  /// Guarda y no vuelve hasta que el archivo está en disco (se escribe en uno
+  /// temporal y se renombra, así nunca queda a medias).
   Future<void> save(TorMode mode, {String? bridgesText}) async {
-    await _storage.write(key: _modeKey, value: mode.name);
-    if (bridgesText != null) {
-      await _storage.write(key: _bridgesKey, value: parseBridges(bridgesText).join('\n'));
-    }
+    final f = await _file();
+    final data = {
+      'mode': mode.name,
+      'bridges': bridgesText != null ? parseBridges(bridgesText) : await customBridges(),
+    };
+    final tmp = File('${f.path}.tmp');
+    await tmp.writeAsString(jsonEncode(data), flush: true);
+    await tmp.rename(f.path);
   }
 
   /// Una línea por puente; acepta el prefijo "Bridge " que traen algunas fuentes.
