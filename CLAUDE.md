@@ -3,8 +3,8 @@
 ## Resumen y Arquitectura
 - **App:** Nudge (mensajería E2EE minimalista táctil para Android).
 - **Stack:** Flutter (SDK en rama `master` ~3.47.0-pre) + Supabase (Auth, PostgreSQL con RLS, Realtime, Storage privado `encrypted-drawings`, Edge Function `delete-account`).
-- **Criptografía (E2EE):** Intercambio de llaves `X25519` + cifrado simétrico `ChaCha20-Poly1305` (`package:cryptography`). Llave privada almacenada en `flutter_secure_storage`.
-- **Almacenamiento local:** Bóveda SQLite cifrada con `sqflite_sqlcipher` (`nudge_vault.db`, versión 2 con soporte de `is_read`).
+- **Criptografía (E2EE):** Protocolo Signal (`package:libsignal`, bindings del libsignal oficial en Rust; licencia AGPL-3.0): X3DH/PQXDH con Kyber + Double Ratchet. Identidad en `flutter_secure_storage`; sesiones y pre-llaves en la bóveda SQLCipher. Supabase solo guarda llaves públicas (`signal_identities`, `signal_one_time_prekeys`, RPC `claim_prekey_bundle`). Archivos: ChaCha20-Poly1305 con llave aleatoria por archivo que viaja dentro del mensaje Signal. El cifrado X25519 estático anterior queda solo para leer mensajes viejos.
+- **Almacenamiento local:** Bóveda SQLite cifrada con `sqflite_sqlcipher` (`nudge_vault.db`, versión 3: `messages` + tablas `signal_*`, `PRAGMA synchronous = FULL`).
 - **Retención cero en servidor:** El buzón `pending_messages` y el bucket `encrypted-drawings` borran cada sobre/archivo inmediatamente después de que el destinatario lo descarga y descifra.
 
 ## Estructura de Archivos Actual (`lib/`)
@@ -13,11 +13,14 @@
 - `lib/screens/login_screen.dart`: Registro/inicio de sesión con generación automática de par de llaves X25519.
 - `lib/screens/contacts_screen.dart`: Perfil propio, cambio de estado/subnick, solicitudes por `@usuario`, bloqueo/reporte, exportación/restauración de respaldos y eliminación definitiva de cuenta.
 - `lib/screens/chat_screen.dart`: Chat bidireccional, envío/recepción de texto cifrado, lienzo de dibujo libre con recorte automático a PNG transparente, Nudge con vibración/sacudida y cooldown de 5s.
-- `lib/services/crypto_service.dart`: Derivación de llave compartida X25519 y cifrado/descifrado de texto y bytes.
+- `lib/services/crypto_service.dart`: Cifrado de archivos con llave aleatoria (`encryptWithRandomKey`/`decryptWithKey`) y descifrado heredado X25519.
+- `lib/services/signal/signal_service.dart`: Publica/rota llaves, abre sesiones, cifra/descifra por contacto (serializado por contacto), número de seguridad y cambio de identidad.
+- `lib/services/signal/signal_store.dart`: Implementación persistente de los almacenes de libsignal.
+- `supabase/migrations/20261208_signal_protocol.sql`: Tablas y RPC de llaves públicas de Signal.
 - `lib/services/local_db_service.dart`: Bóveda SQLCipher (`messages`, conteo de no leídos `getUnreadList`, `markChatAsRead`).
 - `lib/services/chat_service.dart`: Suscripción Realtime a `pending_messages`, respaldo de sincronización cada 4s en primer plano, descarga/borrado de sobres y gestión de contactos/bloqueos/reportes.
 - `lib/services/notification_service.dart`: Notificaciones locales (`flutter_local_notifications`) cuando llegan mensajes fuera del chat activo o con la app minimizada.
-- `lib/services/backup_service.dart`: Exportación e importación de archivos `.nudgebackup` cifrados con PBKDF2 (100k iteraciones) + ChaCha20-Poly1305.
+- `lib/services/backup_service.dart`: Respaldos `.nudgebackup` v2: clave de recuperación aleatoria de 256 bits (HKDF) o contraseña de 12+ caracteres (Argon2id 19 MiB × 2). Solo mensajes; nunca llaves de Signal. Lee v1 (PBKDF2) por compatibilidad.
 
 ## Configuración Android Importante
 - `android/app/build.gradle.kts` usa `applicationId = "com.nudge.app.nudge"`, `compileSdk = 37` y `isCoreLibraryDesugaringEnabled = true`.
@@ -29,6 +32,9 @@
 1. En `chat_service.dart`, al insertar en `pending_messages`, NO encadenar `.select().single()` porque las políticas RLS solo permiten `SELECT` al destinatario.
 2. En `file_picker` instalado, usar `FilePicker.pickFiles(...)` directamente (devuelve `List<PlatformFile>?`, no existe `.platform`).
 3. No guardar credenciales de Supabase hardcodeadas en el código; usar siempre `String.fromEnvironment`.
+4. Mensajes Signal en `pending_messages`: `ciphertext` = base64 del mensaje, `nonce` = `sig:<tipo>` (2 normal, 3 pre-key). No cambiar ese formato sin migración.
+5. Nunca respaldar ni restaurar sesiones o pre-llaves de Signal (reutilizaría llaves). Nunca llamar a `SessionCipher` dos veces a la vez para el mismo contacto: usar `SignalService`.
+6. Un descifrado fallido no prueba nada sobre el remitente: se descarta el sobre, no se reinicia la sesión. Una identidad cambiada solo se acepta con confirmación del usuario.
 
 ## Estado Actual y Siguiente Fase
 - **Completado:** Fases 1, 2 y 3 (identidad E2EE, bóveda local, contactos, chat en vivo, dibujos PNG transparentes, Nudges, respaldos `.nudgebackup`, notificaciones locales en primer/segundo plano).

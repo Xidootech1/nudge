@@ -8,6 +8,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:vibration/vibration.dart';
 import '../core/theme.dart';
 import '../services/chat_service.dart';
+import '../services/signal/signal_service.dart' show IdentityChangedException;
 import '../services/local_db_service.dart';
 
 class DrawingStroke {
@@ -38,6 +39,8 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
 
   List<LocalMessage> _messages = [];
   StreamSubscription<LocalMessage>? _sub;
+  StreamSubscription<String>? _identitySub;
+  bool _identityChanged = false;
   late AnimationController _shakeCtrl;
 
   bool _sending = false;
@@ -56,7 +59,122 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     );
     _loadHistory();
     _listenIncoming();
+    _watchIdentity();
     _chat.syncPendingMessages();
+  }
+
+  Future<void> _watchIdentity() async {
+    _identitySub = _chat.onIdentityChanged.listen((peerId) {
+      if (peerId == widget.peer.id && mounted) setState(() => _identityChanged = true);
+    });
+    final changed = await _chat.hasIdentityChange(widget.peer.id);
+    if (mounted && changed) setState(() => _identityChanged = true);
+  }
+
+  String _formatSafetyNumber(String digits) {
+    final clean = digits.replaceAll(RegExp(r'\D'), '');
+    final groups = <String>[
+      for (var i = 0; i < clean.length; i += 5) clean.substring(i, math.min(i + 5, clean.length)),
+    ];
+    final rows = <String>[
+      for (var i = 0; i < groups.length; i += 4)
+        groups.sublist(i, math.min(i + 4, groups.length)).join('  '),
+    ];
+    return rows.join('\n');
+  }
+
+  Future<void> _showSafetyNumber() async {
+    final number = await _chat.safetyNumber(widget.peer.id);
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Número de seguridad'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              number == null
+                  ? 'Envía o recibe un mensaje primero para crear la sesión cifrada.'
+                  : 'Compáralo en persona con ${widget.peer.displayName}. Si los dos ven '
+                      'los mismos números, nadie está interceptando su conversación.',
+            ),
+            if (number != null) ...[
+              const SizedBox(height: 16),
+              SelectableText(
+                _formatSafetyNumber(number),
+                style: GoogleFonts.ibmPlexMono(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cerrar')),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _acceptNewIdentity() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('¿Confiar en la nueva llave?'),
+        content: Text(
+          'Lo normal es que ${widget.peer.displayName} haya reinstalado Nudge o cambiado '
+          'de teléfono. Si tienes dudas, pregúntale por otro medio antes de aceptar.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Todavía no')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Aceptar')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await _chat.acceptIdentityChange(widget.peer.id);
+    if (mounted) setState(() => _identityChanged = false);
+  }
+
+  Widget _buildIdentityBanner() {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.orange.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.orange.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'El número de seguridad de ${widget.peer.displayName} cambió. '
+            'Sus mensajes nuevos esperarán hasta que lo aceptes.',
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Wrap(
+              spacing: 8,
+              children: [
+                TextButton(onPressed: _showSafetyNumber, child: const Text('Ver número')),
+                FilledButton.tonal(onPressed: _acceptNewIdentity, child: const Text('Aceptar')),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _handleSendError(Object e, String what) {
+    if (e is IdentityChangedException) {
+      if (mounted) setState(() => _identityChanged = true);
+      _snack('Revisa el aviso de seguridad antes de enviar.');
+    } else {
+      _snack('Error $what: $e');
+    }
   }
 
   @override
@@ -65,6 +183,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       _chat.activeChatPeerId = null;
     }
     _sub?.cancel();
+    _identitySub?.cancel();
     _cooldownTimer?.cancel();
     _shakeCtrl.dispose();
     _msgCtrl.dispose();
@@ -127,7 +246,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       setState(() => _messages.add(sent));
       _scrollToBottom();
     } catch (e) {
-      _snack('Error texto: $e');
+      _handleSendError(e, 'texto');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -166,7 +285,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
         });
       });
     } catch (e) {
-      _snack('Error Nudge: $e');
+      _handleSendError(e, 'Nudge');
     }
   }
 
@@ -190,7 +309,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       setState(() => _messages.add(sent));
       _scrollToBottom();
     } catch (e) {
-      _snack('Error dibujo: $e');
+      _handleSendError(e, 'dibujo');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -264,6 +383,11 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
             ],
           ),
           actions: [
+            IconButton(
+              tooltip: 'Número de seguridad',
+              icon: const Icon(Icons.verified_user_outlined),
+              onPressed: _showSafetyNumber,
+            ),
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: FilledButton.tonalIcon(
@@ -279,6 +403,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
         ),
         body: Column(
           children: [
+            if (_identityChanged) _buildIdentityBanner(),
             Expanded(
               child: _messages.isEmpty
                   ? Center(

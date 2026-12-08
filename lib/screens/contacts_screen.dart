@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
@@ -316,46 +317,180 @@ class _ContactsScreenState extends State<ContactsScreen> {
   }
 
   Future<void> _promptBackupPassword({required bool isExport}) async {
-    final passCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    if (isExport) {
+      await _exportBackup();
+    } else {
+      await _importBackup();
+    }
+  }
+
+  Future<void> _exportBackup() async {
+    final protection = await showDialog<BackupProtection>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isExport ? 'Cifrar copia de seguridad' : 'Descifrar respaldo'),
-        content: TextField(
-          controller: passCtrl,
-          obscureText: true,
-          decoration: InputDecoration(
-            labelText: isExport
-                ? 'Crea una contraseña para este archivo'
-                : 'Contraseña del archivo .nudgebackup',
+      builder: (ctx) => SimpleDialog(
+        title: const Text('¿Cómo proteger el respaldo?'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, BackupProtection.recoveryKey),
+            child: const ListTile(
+              leading: Icon(Icons.key_rounded),
+              title: Text('Clave de recuperación (recomendado)'),
+              subtitle: Text('Nudge crea una clave imposible de adivinar. Guárdala en un lugar seguro.'),
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(isExport ? 'Exportar' : 'Seleccionar archivo'),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, BackupProtection.password),
+            child: const ListTile(
+              leading: Icon(Icons.password_rounded),
+              title: Text('Contraseña'),
+              subtitle: Text('Mínimo 12 caracteres. Más cómoda, pero tan segura como la contraseña que elijas.'),
+            ),
           ),
         ],
       ),
     );
+    if (protection == null || !mounted) return;
 
-    if (ok != true || passCtrl.text.isEmpty) return;
+    final secret = protection == BackupProtection.recoveryKey
+        ? await _showNewRecoveryKey()
+        : await _askNewBackupPassword();
+    if (secret == null) return;
 
     try {
-      if (isExport) {
-        await BackupService.instance.exportEncryptedBackup(passCtrl.text);
-      } else {
-        final count = await BackupService.instance.importEncryptedBackup(passCtrl.text);
-        if (count >= 0) {
-          _snack('Respaldo restaurado ($count mensajes recuperados).');
-        }
-      }
+      _snack('Cifrando respaldo…');
+      await BackupService.instance.exportEncryptedBackup(protection: protection, secret: secret);
     } catch (e) {
-      _snack('No se pudo procesar el respaldo: verifica tu contraseña.');
+      _snack('No se pudo crear el respaldo: ${e.toString().replaceAll('Exception: ', '')}');
+    }
+  }
+
+  Future<String?> _showNewRecoveryKey() {
+    final key = BackupService.instance.generateRecoveryKey();
+    var saved = false;
+    return showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Tu clave de recuperación'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Anótala o guárdala en tu gestor de contraseñas. Sin ella nadie puede abrir '
+                'este respaldo, ni siquiera nosotros. Nudge no la guarda.',
+              ),
+              const SizedBox(height: 14),
+              SelectableText(
+                key,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              TextButton.icon(
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: key));
+                  // Borra el portapapeles al minuto para que otras apps no la lean.
+                  Future.delayed(const Duration(minutes: 1), () async {
+                    final current = await Clipboard.getData(Clipboard.kTextPlain);
+                    if (current?.text == key) await Clipboard.setData(const ClipboardData(text: ''));
+                  });
+                },
+                icon: const Icon(Icons.copy_rounded, size: 18),
+                label: const Text('Copiar (se borra en 1 minuto)'),
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: saved,
+                onChanged: (v) => setLocal(() => saved = v ?? false),
+                title: const Text('Ya la guardé en un lugar seguro'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: saved ? () => Navigator.pop(ctx, key) : null,
+              child: const Text('Exportar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<String?> _askNewBackupPassword() async {
+    final pass = TextEditingController();
+    final confirm = TextEditingController();
+    String? error;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Contraseña del respaldo'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: pass,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Contraseña (mínimo 12 caracteres)'),
+              ),
+              TextField(
+                controller: confirm,
+                obscureText: true,
+                decoration: InputDecoration(labelText: 'Repítela', errorText: error),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: () {
+                if (pass.text.length < 12) {
+                  setLocal(() => error = 'Usa al menos 12 caracteres.');
+                } else if (pass.text != confirm.text) {
+                  setLocal(() => error = 'Las contraseñas no coinciden.');
+                } else {
+                  Navigator.pop(ctx, pass.text);
+                }
+              },
+              child: const Text('Exportar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    pass.dispose();
+    confirm.dispose();
+    return result;
+  }
+
+  Future<void> _importBackup() async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restaurar respaldo'),
+        content: TextField(
+          controller: ctrl,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'Clave de recuperación o contraseña'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Seleccionar archivo')),
+        ],
+      ),
+    );
+    final secret = ctrl.text.trim();
+    ctrl.dispose();
+    if (ok != true || secret.isEmpty) return;
+
+    try {
+      final count = await BackupService.instance.importEncryptedBackup(secret);
+      if (count >= 0) _snack('Respaldo restaurado ($count mensajes recuperados).');
+    } catch (e) {
+      _snack('No se pudo abrir el respaldo: revisa tu clave o contraseña.');
     }
   }
 
