@@ -28,7 +28,7 @@
 - `lib/services/backup_service.dart`: Respaldos `.nudgebackup` v2: clave de recuperación aleatoria de 256 bits (HKDF) o contraseña de 12+ caracteres (Argon2id 19 MiB × 2). Mensajes y dibujos; nunca llaves de Signal. Lee v1 (PBKDF2) por compatibilidad.
 
 ## Configuración Android Importante
-- `android/app/build.gradle.kts` usa `applicationId = "com.nudge.app.nudge"`, `compileSdk = 37` y `isCoreLibraryDesugaringEnabled = true`.
+- `android/app/build.gradle.kts` usa `applicationId = "com.nudge.app.nudge"`, `compileSdk` 37.2 (`release(37) { minorApiLevel = 2 }`, lo exige tor-android) y `isCoreLibraryDesugaringEnabled = true`.
 - `AndroidManifest.xml` ya declara `POST_NOTIFICATIONS` y `VIBRATE`.
 - Comando de compilación/ejecución:
   `flutter run --dart-define=SUPABASE_URL=<URL> --dart-define=SUPABASE_ANON_KEY=<KEY>`

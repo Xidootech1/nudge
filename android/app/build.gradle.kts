@@ -8,7 +8,11 @@ plugins {
 
 android {
     namespace = "com.nudge.app.nudge"
-    compileSdk = 37
+    // tor-android pide compilar contra Android 37.2 o más. Solo afecta la
+    // compilación, no en qué teléfonos funciona (eso lo decide minSdk).
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
