@@ -47,6 +47,7 @@ android {
 
     buildTypes {
         release {
+            proguardFiles("proguard-rules.pro")
             if (hasReleaseKey) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
@@ -69,4 +70,8 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    // Modo protegido: Tor (Guardian Project) y transportes que lo disfrazan
+    // (Snowflake, obfs4, WebTunnel). Ver TorBridge.kt.
+    implementation("info.guardianproject:tor-android:0.4.9.18.1")
+    implementation("com.netzarchitekten:IPtProxy:5.10.0")
 }

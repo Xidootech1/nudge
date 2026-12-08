@@ -6,20 +6,38 @@ import 'screens/login_screen.dart';
 import 'services/chat_service.dart';
 import 'services/notification_service.dart';
 import 'services/push_service.dart';
+import 'services/tor_connection.dart';
+import 'screens/tor_boot_screen.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  PushService.instance.attachMainIsolate();
+
+  // Modo protegido: primero Tor, y solo después cualquier conexión. Sin
+  // Firebase: el aviso push lo entrega Google y vería la IP real.
+  if (await TorConnection.instance.mode() != TorMode.off) {
+    runApp(const TorBootApp());
+    return;
+  }
 
   // Avisos con la app cerrada (solo si se compiló con los datos de Firebase).
   if (await initFirebaseIfConfigured()) {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   }
-  PushService.instance.attachMainIsolate();
+  await startNudge();
+}
 
+/// Conecta con Supabase y abre la app. En modo protegido se llama cuando Tor
+/// ya está listo, y entonces todo (consultas, archivos y Realtime) va por él.
+Future<void> startNudge() async {
+  final tor = TorConnection.instance.isActive;
   await Supabase.initialize(
     url: const String.fromEnvironment('SUPABASE_URL'),
     anonKey: const String.fromEnvironment('SUPABASE_ANON_KEY'),
+    realtimeClientOptions: tor
+        ? const RealtimeClientOptions(transport: torWebSocket)
+        : const RealtimeClientOptions(),
   );
 
   await NotificationService.instance.init();

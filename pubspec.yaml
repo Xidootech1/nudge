@@ -47,6 +47,9 @@ dependencies:
   firebase_messaging: ^17.1.0
   camera: ^0.12.2
   image: ^4.13.1
+  socks5_proxy: ^2.1.2
+  http: ^1.6.0
+  web_socket_channel: ^3.0.3
 
 dev_dependencies:
   flutter_test:
