@@ -16,6 +16,7 @@
 - `lib/screens/contacts_screen.dart`: Perfil propio, cambio de estado/subnick, solicitudes por `@usuario`, bloqueo/reporte, exportación/restauración de respaldos y eliminación definitiva de cuenta.
 - `lib/screens/chat_screen.dart`: Chat bidireccional, envío/recepción de texto cifrado, lienzo de dibujo libre con recorte automático a PNG transparente, Nudge con vibración/sacudida y cooldown de 5s.
 - `lib/services/photo_service.dart` + `lib/screens/camera_screen.dart`: fotos. Cámara dentro de la app (nunca la galería) y selector del sistema; cada foto se decodifica a píxeles y se vuelve a codificar como JPEG (máx. 2048 px) para borrar EXIF/GPS/XMP/miniatura. Viajan como `msg_type = 'drawing'` con `t: 'photo'` dentro del mensaje cifrado (el servidor no distingue foto de dibujo); localmente `msg_type = 'image'`.
+- `lib/services/tor_connection.dart` + `android/.../TorBridge.kt` + `lib/screens/tor_boot_screen.dart` + `lib/screens/connection_screen.dart`: modo protegido. Tor dentro de la app (`info.guardianproject:tor-android`) con IPtProxy para Snowflake/obfs4/WebTunnel; canal `nudge/tor`. Modo (`off`, `direct`, `snowflake`, `custom`) y puentes en `nudge_connection.json` (soporte de la app), escrito con `flush` antes de reiniciar: `flutter_secure_storage` escribe en diferido y el reinicio lo perdía. Con Tor activo, `HttpOverrides.global = TorHttpOverrides` manda todo `dart:io` por el SOCKS local (DNS remoto) y Realtime usa `torWebSocket`. Sin FCM en modo protegido. Cambiar de modo reinicia la app.
 - `lib/services/crypto_service.dart`: Cifrado de archivos con llave aleatoria (`encryptWithRandomKey`/`decryptWithKey`).
 - `lib/services/signal/signal_service.dart`: Publica/rota llaves, abre sesiones, cifra/descifra por contacto (serializado por contacto), número de seguridad y cambio de identidad.
 - `lib/services/signal/signal_store.dart`: Implementación persistente de los almacenes de libsignal.
@@ -27,7 +28,7 @@
 - `lib/services/backup_service.dart`: Respaldos `.nudgebackup` v2: clave de recuperación aleatoria de 256 bits (HKDF) o contraseña de 12+ caracteres (Argon2id 19 MiB × 2). Mensajes y dibujos; nunca llaves de Signal. Lee v1 (PBKDF2) por compatibilidad.
 
 ## Configuración Android Importante
-- `android/app/build.gradle.kts` usa `applicationId = "com.nudge.app.nudge"`, `compileSdk = 37` y `isCoreLibraryDesugaringEnabled = true`.
+- `android/app/build.gradle.kts` usa `applicationId = "com.nudge.app.nudge"`, `compileSdk` 37.2 (`release(37) { minorApiLevel = 2 }`, lo exige tor-android) y `isCoreLibraryDesugaringEnabled = true`.
 - `AndroidManifest.xml` ya declara `POST_NOTIFICATIONS` y `VIBRATE`.
 - Comando de compilación/ejecución:
   `flutter run --dart-define=SUPABASE_URL=<URL> --dart-define=SUPABASE_ANON_KEY=<KEY>`
@@ -42,6 +43,7 @@
 7. Guardar lo descifrado en la bóveda ANTES de cualquier paso que pueda fallar (descargar archivos, notificar): Signal no deja descifrar dos veces.
 8. Nada de Google en tiempo de ejecución salvo FCM: tipografías en `assets/fonts`, sin `google_fonts`.
 9. Toda imagen que salga del teléfono pasa por `PhotoService.sanitize`. No agregar botón de guardar en la galería.
+10. En modo protegido nada sale del teléfono sin Tor: ninguna conexión (Supabase, Firebase, archivos) antes de `TorConnection.connect`, y el manejador push en segundo plano no toca la red. Toda conexión nueva usa `dart:io`/`HttpClient` (para que la cubra `TorHttpOverrides`), nunca un cliente nativo propio.
 
 ## Estado Actual y Siguiente Fase
 - **Completado:** Fases 1, 2 y 3 (identidad E2EE, bóveda local, contactos, chat en vivo, dibujos PNG transparentes, Nudges, respaldos `.nudgebackup`, notificaciones locales en primer/segundo plano).

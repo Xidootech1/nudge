@@ -10,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'chat_service.dart';
 import 'notification_service.dart';
+import 'tor_connection.dart';
 
 /// Datos públicos del proyecto de Firebase, leídos al compilar con
 /// `--dart-define` (no son secretos, pero así no quedan en el repositorio).
@@ -87,6 +88,12 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (message.data['type'] != 'sync') return;
 
   WidgetsFlutterBinding.ensureInitialized();
+  // En modo protegido nada sale sin Tor: solo un aviso genérico, sin red.
+  if (await TorConnection.instance.mode() != TorMode.off) {
+    await NotificationService.instance.init(requestPermission: false);
+    await NotificationService.instance.showGenericWake();
+    return;
+  }
   // ¿La app sigue viva? Entonces ella sincroniza (contestar ya se lo pide).
   if (await _isAlive(_mainPortName)) return;
 
@@ -174,6 +181,18 @@ class PushService {
   /// Llamar con la sesión iniciada. El permiso de notificaciones ya lo pide
   /// NotificationService.init().
   Future<void> register() async {
+    if (TorConnection.instance.isActive) {
+      // Modo protegido: sin push. Se borra cualquier token que haya quedado
+      // de la conexión normal para que no le lleguen avisos por Google.
+      final uid = _db.auth.currentUser?.id;
+      if (uid == null) return;
+      try {
+        await _db.from('device_tokens').delete().eq('user_id', uid);
+      } catch (e) {
+        debugPrint('No se pudieron borrar los tokens de push: $e');
+      }
+      return;
+    }
     if (!_enabled) return;
     try {
       final fcm = FirebaseMessaging.instance;

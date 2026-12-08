@@ -6,7 +6,9 @@ import '../services/backup_service.dart';
 import '../services/push_service.dart';
 import '../services/chat_service.dart';
 import '../services/local_db_service.dart';
+import '../services/tor_connection.dart';
 import 'chat_screen.dart';
+import 'connection_screen.dart';
 import 'login_screen.dart';
 
 class ContactsScreen extends StatefulWidget {
@@ -165,6 +167,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
       });
     } catch (e) {
       _snack('Error cargando contactos: $e');
+      if (mounted) suggestProtectedMode(context, e);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -633,6 +636,11 @@ class _ContactsScreenState extends State<ContactsScreen> {
             onPressed: _showAddContactDialog,
             icon: const Icon(Icons.person_add_alt_1_rounded),
             tooltip: 'Agregar contacto',
+          ),
+          IconButton(
+            onPressed: () => ConnectionScreen.open(context),
+            icon: Icon(TorConnection.instance.isActive ? Icons.vpn_lock : Icons.public),
+            tooltip: 'Conexión',
           ),
           IconButton(
             onPressed: _showPrivacySettings,

@@ -3,6 +3,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
 import '../services/chat_service.dart';
 import '../services/local_db_service.dart';
+import '../services/tor_connection.dart';
+import 'connection_screen.dart';
 import 'contacts_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -106,6 +108,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _showMsg(e.message);
     } catch (e) {
       _showMsg('Error: $e');
+      if (mounted) suggestProtectedMode(context, e);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -138,10 +141,20 @@ class _LoginScreenState extends State<LoginScreen> {
                       color: const Color(0xFF8A8D96),
                     ),
                   ),
-                  IconButton(
-                    onPressed: widget.onToggleTheme,
-                    icon: Icon(isDark ? Icons.light_mode : Icons.dark_mode),
-                    tooltip: 'Cambiar tema',
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        onPressed: () => ConnectionScreen.open(context),
+                        icon: Icon(TorConnection.instance.isActive ? Icons.vpn_lock : Icons.public),
+                        tooltip: 'Conexión',
+                      ),
+                      IconButton(
+                        onPressed: widget.onToggleTheme,
+                        icon: Icon(isDark ? Icons.light_mode : Icons.dark_mode),
+                        tooltip: 'Cambiar tema',
+                      ),
+                    ],
                   ),
                 ],
               ),
