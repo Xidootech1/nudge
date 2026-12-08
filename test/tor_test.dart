@@ -105,6 +105,10 @@ void main() {
     expect(await tor.mode(), TorMode.off);
     expect(await tor.customBridges(), ['obfs4 1.2.3.4:443 ABC cert=x']);
     expect(File('${dir.path}/nudge_connection.json.tmp').existsSync(), isFalse);
+
+    // Un archivo dañado no debe abrir la app sin Tor.
+    File('${dir.path}/nudge_connection.json').writeAsStringSync('{roto');
+    expect(await tor.mode(), TorMode.snowflake);
   });
 
   test('los errores de red se distinguen de los de la cuenta', () {

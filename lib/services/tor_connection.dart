@@ -52,7 +52,9 @@ class TorConnection {
       if (!await f.exists()) return const {};
       return (jsonDecode(await f.readAsString()) as Map).cast<String, Object?>();
     } catch (_) {
-      return const {};
+      // Existe pero está dañado: mejor abrir protegido que mostrar la IP.
+      // La pantalla de Tor deja volver a lo normal.
+      return const {'mode': 'snowflake'};
     }
   }
 
