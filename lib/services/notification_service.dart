@@ -9,7 +9,8 @@ class NotificationService {
   final _plugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
 
-  Future<void> init() async {
+  /// En segundo plano no hay pantalla para pedir permiso: [requestPermission] = false.
+  Future<void> init({bool requestPermission = true}) async {
     if (_initialized) return;
 
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -17,9 +18,11 @@ class NotificationService {
 
     await _plugin.initialize(settings: initSettings);
 
-    final androidImpl = _plugin.resolvePlatformSpecificImplementation<
-        AndroidFlutterLocalNotificationsPlugin>();
-    await androidImpl?.requestNotificationsPermission();
+    if (requestPermission) {
+      final androidImpl = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      await androidImpl?.requestNotificationsPermission();
+    }
 
     _initialized = true;
   }
@@ -37,7 +40,7 @@ class NotificationService {
     // Si ya estás viendo ese chat abierto en pantalla, no dupliques alerta
     if (isAppResumed && isInsideActiveChat) return;
 
-    await init();
+    await init(requestPermission: false);
 
     const androidDetails = AndroidNotificationDetails(
       'nudge_messages_channel',
@@ -58,5 +61,24 @@ class NotificationService {
     if (isNudge && isAppResumed && ((await Vibration.hasVibrator()) ?? false)) {
       Vibration.vibrate(pattern: [0, 90, 50, 140, 50, 200]);
     }
+  }
+
+  /// Aviso genérico cuando un mensaje llegó pero no se pudo descifrar en
+  /// segundo plano. Se procesa al abrir la app.
+  Future<void> showGenericWake() async {
+    await init(requestPermission: false);
+    const androidDetails = AndroidNotificationDetails(
+      'nudge_messages_channel',
+      'Mensajes y Nudges',
+      channelDescription: 'Alertas cifradas de Nudge',
+      importance: Importance.max,
+      priority: Priority.high,
+    );
+    await _plugin.show(
+      id: 0, // siempre el mismo: no se apilan
+      title: 'Nudge',
+      body: 'Tienes mensajes nuevos',
+      notificationDetails: const NotificationDetails(android: androidDetails),
+    );
   }
 }

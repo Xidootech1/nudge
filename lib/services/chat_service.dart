@@ -12,6 +12,7 @@ import '../core/theme.dart';
 import 'crypto_service.dart';
 import 'local_db_service.dart';
 import 'notification_service.dart';
+import 'push_service.dart';
 import 'signal/signal_service.dart';
 
 class ContactProfile {
@@ -74,6 +75,8 @@ class ChatService {
   /// Inicia o reconecta Realtime, refresca token y activa sincronización continua.
   Future<void> startListening() async {
     await stopListening();
+    // Si un aviso push estaba descifrando con la app cerrada, esperar.
+    await PushService.instance.waitForBackgroundWork();
 
     final token = _supabase.auth.currentSession?.accessToken;
     if (token != null) {
@@ -568,6 +571,7 @@ class ChatService {
       throw Exception('No se pudo eliminar la cuenta en el servidor.');
     }
 
+    await PushService.instance.unregister();
     await _signal.reset();
     await _localDb.wipeLocalVault();
     const secureStorage = FlutterSecureStorage();

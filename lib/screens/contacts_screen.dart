@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
 import '../services/backup_service.dart';
+import '../services/push_service.dart';
 import '../services/chat_service.dart';
 import '../services/local_db_service.dart';
 import 'chat_screen.dart';
@@ -44,6 +45,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
 
   Future<void> _initAll() async {
     await _chat.startListening();
+    unawaited(PushService.instance.register());
     await _refresh();
   }
 
@@ -285,6 +287,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 onTap: () async {
                   Navigator.pop(ctx);
                   await _chat.stopListening();
+                  await PushService.instance.unregister();
                   await Supabase.instance.client.auth.signOut();
                   if (!mounted) return;
                   Navigator.of(context).pushReplacement(
