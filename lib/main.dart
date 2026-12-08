@@ -5,9 +5,17 @@ import 'screens/contacts_screen.dart';
 import 'screens/login_screen.dart';
 import 'services/chat_service.dart';
 import 'services/notification_service.dart';
+import 'services/push_service.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Avisos con la app cerrada (solo si se compiló con los datos de Firebase).
+  if (await initFirebaseIfConfigured()) {
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  }
+  PushService.instance.attachMainIsolate();
 
   await Supabase.initialize(
     url: const String.fromEnvironment('SUPABASE_URL'),

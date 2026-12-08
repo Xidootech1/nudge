@@ -85,6 +85,23 @@ class SignalService {
     return _readyFuture!;
   }
 
+  bool _libReady = false;
+
+  /// Lo mínimo para descifrar: la librería cargada y la identidad de este
+  /// teléfono, que debe pertenecer a la cuenta actual.
+  Future<void> _ensureLocalOnly() async {
+    if (_readyFuture != null && _readyFor == _myId) return _readyFuture!;
+    if (!_libReady) {
+      await LibSignal.init();
+      _libReady = true;
+    }
+    final owner = await _secure.read(key: _ownerKey);
+    if (owner != _myId || !await _store.hasLocalIdentity()) {
+      // Sin identidad propia no hay nada que descifrar todavía.
+      await ensureReady();
+    }
+  }
+
   Future<void> _prepare(String me) async {
     await LibSignal.init();
 
@@ -231,7 +248,8 @@ class SignalService {
   }
 
   Future<Uint8List> decrypt(String peerId, int type, Uint8List body) async {
-    await ensureReady();
+    // Puede correr en segundo plano (aviso push): sin llamadas de red extra.
+    await _ensureLocalOnly();
     return _serialized(peerId, () async {
       try {
         return await _cipher.decrypt(
