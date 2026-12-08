@@ -31,6 +31,7 @@ class BackupService {
     );
   }
 
+  /// Exporta mensajes + llave privada cifrados con contraseña y abre el selector nativo.
   Future<void> exportEncryptedBackup(String password) async {
     if (password.length < 6) {
       throw Exception('Usa una contraseña de al menos 6 caracteres para proteger tu respaldo.');
@@ -81,10 +82,11 @@ class BackupService {
     );
   }
 
+ /// Selecciona un archivo .nudgebackup, lo descifra con la contraseña y restaura todo.
   Future<int> importEncryptedBackup(String password) async {
     final result = await FilePicker.pickFiles(type: FileType.any);
     if (result == null || result.isEmpty || result.single.path == null) {
-      return -1;
+      return -1; // Cancelado por el usuario
     }
 
     final filePath = result.single.path!;
@@ -128,7 +130,6 @@ class BackupService {
           'content': row['content'],
           'local_media_path': row['local_media_path'],
           'is_mine': row['is_mine'],
-          'is_read': row['is_read'] ?? 1,
           'created_at': row['created_at'],
         },
         conflictAlgorithm: ConflictAlgorithm.ignore,

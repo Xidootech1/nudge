@@ -40,7 +40,7 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  @override
+ @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (Supabase.instance.client.auth.currentSession == null) return;
     if (state == AppLifecycleState.resumed) {

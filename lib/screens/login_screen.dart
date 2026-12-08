@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
 import '../services/crypto_service.dart';
+import '../services/local_db_service.dart';
 import 'contacts_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -14,17 +15,15 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final _supabase = Supabase.instance.client;
-  final _crypto = CryptoService();
-
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _usernameCtrl = TextEditingController();
   final _displayNameCtrl = TextEditingController();
+  final _crypto = CryptoService();
 
-  bool _isRegister = false;
+  bool _isSignUp = false;
   bool _loading = false;
-  NudgeStatus _initialStatus = NudgeStatus.available;
+  NudgeStatus _selectedStatus = NudgeStatus.available;
 
   @override
   void dispose() {
@@ -35,62 +34,70 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
   Future<void> _submit() async {
     final email = _emailCtrl.text.trim();
     final password = _passCtrl.text;
 
     if (email.isEmpty || password.length < 6) {
-      _snack('Ingresa un correo válido y una contraseña de al menos 6 caracteres.');
+      _showMsg('Ingresa un correo válido y contraseña de al menos 6 caracteres.');
       return;
     }
 
+    if (_isSignUp) {
+      final u = _usernameCtrl.text.trim().toLowerCase();
+      if (u.length < 3 || u.length > 24 || u.contains(' ')) {
+        _showMsg('El usuario debe tener entre 3 y 24 caracteres sin espacios.');
+        return;
+      }
+    }
+
     setState(() => _loading = true);
+    final supabase = Supabase.instance.client;
+
     try {
+      // 1. Generar o recuperar llave pública X25519 del dispositivo
       final publicKey = await _crypto.getOrCreatePublicKey();
 
-      if (_isRegister) {
-        final rawUser = _usernameCtrl.text.trim().toLowerCase().replaceAll('@', '');
-        final displayName = _displayNameCtrl.text.trim();
-        if (rawUser.length < 3) {
-          throw Exception('El @usuario debe tener al menos 3 caracteres.');
-        }
-
-        final res = await _supabase.auth.signUp(
+      if (_isSignUp) {
+        final res = await supabase.auth.signUp(
           email: email,
           password: password,
         );
-        final user = res.user;
-        if (user == null) {
-          throw Exception('No se pudo crear la cuenta.');
+        if (res.user == null) throw Exception('No se pudo crear la cuenta.');
+        if (res.session == null) {
+          _showMsg('Revisa tu correo para confirmar la cuenta antes de entrar.');
+          return;
         }
 
-        await _supabase.from('profiles').upsert({
-          'id': user.id,
-          'username': rawUser,
-          'display_name': displayName.isEmpty ? rawUser : displayName,
-          'status': _initialStatus.dbValue,
+        final username = _usernameCtrl.text.trim().toLowerCase();
+        final displayName = _displayNameCtrl.text.trim().isEmpty
+            ? username
+            : _displayNameCtrl.text.trim();
+
+        await supabase.from('profiles').upsert({
+          'id': res.user!.id,
+          'username': username,
+          'display_name': displayName,
+          'status': _selectedStatus.dbValue,
           'public_key': publicKey,
           'updated_at': DateTime.now().toIso8601String(),
         });
       } else {
-        final res = await _supabase.auth.signInWithPassword(
+        final res = await supabase.auth.signInWithPassword(
           email: email,
           password: password,
         );
-        final user = res.user;
-        if (user != null) {
-          await _supabase.from('profiles').update({
-            'public_key': publicKey,
-            'status': _initialStatus.dbValue,
-            'updated_at': DateTime.now().toIso8601String(),
-          }).eq('id', user.id);
-        }
+        if (res.user == null) throw Exception('Credenciales inválidas.');
+
+        await supabase.from('profiles').update({
+          'status': _selectedStatus.dbValue,
+          'public_key': publicKey,
+          'updated_at': DateTime.now().toIso8601String(),
+        }).eq('id', res.user!.id);
       }
+
+      // 2. Inicializar bóveda SQLite cifrada local
+      await LocalDbService.instance.database;
 
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
@@ -98,126 +105,181 @@ class _LoginScreenState extends State<LoginScreen> {
           builder: (_) => ContactsScreen(onToggleTheme: widget.onToggleTheme),
         ),
       );
+    } on AuthException catch (e) {
+      _showMsg(e.message);
     } catch (e) {
-      _snack(e.toString().replaceAll('Exception: ', ''));
+      _showMsg('Error: $e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
+  void _showMsg(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final statusColor = _selectedStatus.color;
+
     return Scaffold(
-      appBar: AppBar(
-        actions: [
-          IconButton(
-            onPressed: widget.onToggleTheme,
-            icon: const Icon(Icons.brightness_6_outlined),
-          ),
-        ],
-      ),
-      body: Center(
+      body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'NUDGE // E2EE',
-                  style: GoogleFonts.ibmPlexMono(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: NudgeTheme.accent,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  _isRegister ? 'Crear identidad cifrada' : 'Iniciar sesión en Nudge',
-                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 22),
-                if (_isRegister) ...[
-                  TextField(
-                    controller: _usernameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Usuario único',
-                      prefixText: '@',
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'NUDGE // E2EE',
+                    style: GoogleFonts.ibmPlexMono(
+                      fontSize: 12,
+                      letterSpacing: 1.5,
+                      color: const Color(0xFF8A8D96),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _displayNameCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Nombre visible',
-                    ),
+                  IconButton(
+                    onPressed: widget.onToggleTheme,
+                    icon: Icon(isDark ? Icons.light_mode : Icons.dark_mode),
+                    tooltip: 'Cambiar tema',
                   ),
-                  const SizedBox(height: 12),
                 ],
-                TextField(
-                  controller: _emailCtrl,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(labelText: 'Correo electrónico'),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _passCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: 'Contraseña'),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'ESTADO INICIAL',
-                  style: GoogleFonts.ibmPlexMono(
-                    fontSize: 11,
-                    color: const Color(0xFF8A8D96),
+              ),
+              const SizedBox(height: 16),
+
+              // Avatar cuadrado con marco táctil reactivo al estado
+              Center(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  width: 88,
+                  height: 88,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(22),
+                    color: isDark ? const Color(0xFF16181D) : Colors.white,
+                    border: Border.all(color: statusColor, width: 3),
+                    boxShadow: [
+                      BoxShadow(
+                        color: statusColor.withValues(alpha: 0.30),
+                        blurRadius: 20,
+                        spreadRadius: 1,
+                      ),
+                    ],
+                  ),
+                  child: Icon(
+                    Icons.bolt_rounded,
+                    size: 42,
+                    color: statusColor,
                   ),
                 ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: NudgeStatus.values.map((st) {
-                    final selected = _initialStatus == st;
-                    return ChoiceChip(
-                      selected: selected,
-                      onSelected: (_) => setState(() => _initialStatus = st),
-                      avatar: CircleAvatar(backgroundColor: st.color, radius: 5),
-                      label: Text(st.label),
-                    );
-                  }).toList(),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                _isSignUp ? 'Crear identidad en Nudge' : 'Iniciar sesión en Nudge',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Estado inicial: ${_selectedStatus.label}',
+                textAlign: TextAlign.center,
+                style: GoogleFonts.ibmPlexMono(
+                  fontSize: 12,
+                  color: statusColor,
                 ),
-                const SizedBox(height: 22),
-                FilledButton(
-                  onPressed: _loading ? null : _submit,
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 15),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+              ),
+              const SizedBox(height: 18),
+
+              // Selector de estado inicial estilo MSN
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: NudgeStatus.values.map((st) {
+                  final selected = st == _selectedStatus;
+                  return ChoiceChip(
+                    selected: selected,
+                    onSelected: (_) => setState(() => _selectedStatus = st),
+                    avatar: Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: st.color,
+                        shape: BoxShape.circle,
+                      ),
                     ),
+                    label: Text(st.label, style: const TextStyle(fontSize: 12)),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 24),
+
+              if (_isSignUp) ...[
+                TextField(
+                  controller: _usernameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Usuario (único, sin espacios)',
+                    prefixText: '@',
                   ),
-                  child: _loading
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : Text(_isRegister ? 'Crear cuenta y llaves' : 'Entrar'),
                 ),
                 const SizedBox(height: 12),
-                TextButton(
-                  onPressed: _loading
-                      ? null
-                      : () => setState(() => _isRegister = !_isRegister),
-                  child: Text(
-                    _isRegister
-                        ? '¿Ya tienes cuenta? Inicia sesión'
-                        : '¿Primera vez? Crea tu cuenta',
+                TextField(
+                  controller: _displayNameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nombre visible (Nick)',
                   ),
                 ),
+                const SizedBox(height: 12),
               ],
-            ),
+              TextField(
+                controller: _emailCtrl,
+                keyboardType: TextInputType.emailAddress,
+                decoration: const InputDecoration(labelText: 'Correo'),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _passCtrl,
+                obscureText: true,
+                decoration: const InputDecoration(labelText: 'Contraseña'),
+              ),
+              const SizedBox(height: 22),
+
+              FilledButton(
+                onPressed: _loading ? null : _submit,
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                child: _loading
+                    ? const SizedBox(
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(
+                        _isSignUp ? 'Crear cuenta cifrada' : 'Entrar',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: _loading
+                    ? null
+                    : () => setState(() => _isSignUp = !_isSignUp),
+                child: Text(
+                  _isSignUp
+                      ? '¿Ya tienes cuenta? Inicia sesión'
+                      : '¿Primera vez? Crea tu cuenta',
+                ),
+              ),
+            ],
           ),
         ),
       ),

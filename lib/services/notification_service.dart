@@ -24,6 +24,7 @@ class NotificationService {
     _initialized = true;
   }
 
+  /// Notifica si la app está minimizada O si el usuario está fuera del chat del remitente.
   Future<void> notifyIncoming({
     required String senderName,
     required String body,
@@ -33,6 +34,7 @@ class NotificationService {
     final isAppResumed =
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
+    // Si ya estás viendo ese chat abierto en pantalla, no dupliques alerta
     if (isAppResumed && isInsideActiveChat) return;
 
     await init();
@@ -53,7 +55,7 @@ class NotificationService {
       notificationDetails: const NotificationDetails(android: androidDetails),
     );
 
-    if (isNudge && isAppResumed && (await Vibration.hasVibrator())) {
+    if (isNudge && isAppResumed && ((await Vibration.hasVibrator()) ?? false)) {
       Vibration.vibrate(pattern: [0, 90, 50, 140, 50, 200]);
     }
   }

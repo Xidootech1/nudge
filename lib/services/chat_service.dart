@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -10,6 +10,7 @@ import '../core/theme.dart';
 import 'crypto_service.dart';
 import 'local_db_service.dart';
 import 'notification_service.dart';
+import 'package:flutter/widgets.dart';
 
 class ContactProfile {
   final String id;
@@ -54,7 +55,7 @@ class ChatService {
   final _crypto = CryptoService();
   final _localDb = LocalDbService.instance;
 
-  RealtimeChannel? _inboxChannel;
+ RealtimeChannel? _inboxChannel;
   Timer? _syncTimer;
   String? activeChatPeerId;
   final Set<String> _processingIds = {};
@@ -63,6 +64,7 @@ class ChatService {
 
   String get currentUserId => _supabase.auth.currentUser!.id;
 
+  /// Inicia o reconecta Realtime, refresca token y activa sincronización continua.
   Future<void> startListening() async {
     await stopListening();
 
@@ -109,6 +111,7 @@ class ChatService {
     }
   }
 
+  /// Descarga mensajes recibidos mientras estabas fuera del chat o desconectado.
   Future<void> syncPendingMessages() async {
     if (_supabase.auth.currentUser == null) return;
     try {
@@ -127,6 +130,7 @@ class ChatService {
     }
   }
 
+  /// Descifra un sobre entrante, lo guarda en SQLCipher local y lo elimina de Supabase.
   Future<void> _processAndDestroyEnvelope(dynamic row) async {
     final msgId = row['id'] as String?;
     if (msgId == null || _processingIds.contains(msgId)) return;
@@ -236,6 +240,7 @@ class ChatService {
     }
   }
 
+  /// Envía texto o Nudge cifrado E2EE.
   Future<LocalMessage> sendEncryptedText({
     required ContactProfile peer,
     required String plainText,
@@ -278,6 +283,7 @@ class ChatService {
     );
   }
 
+  /// Cifra un dibujo PNG transparente, lo sube al bucket privado y envía la referencia.
   Future<LocalMessage> sendEncryptedDrawing({
     required ContactProfile peer,
     required Uint8List pngBytes,
@@ -342,6 +348,7 @@ class ChatService {
     );
   }
 
+  /// Obtiene mi perfil actual.
   Future<ContactProfile> getMyProfile() async {
     final row = await _supabase
         .from('profiles')
@@ -351,6 +358,7 @@ class ChatService {
     return ContactProfile.fromJson(row, 'self');
   }
 
+  /// Actualiza mi estado o subnick.
   Future<void> updateMyPresence({NudgeStatus? status, String? subnick}) async {
     final updates = <String, dynamic>{
       'updated_at': DateTime.now().toIso8601String(),
@@ -361,6 +369,7 @@ class ChatService {
     await _supabase.from('profiles').update(updates).eq('id', currentUserId);
   }
 
+  /// Carga contactos aceptados y solicitudes pendientes (excluyendo bloqueados).
   Future<List<ContactProfile>> loadContacts() async {
     final myId = currentUserId;
 
@@ -407,6 +416,7 @@ class ChatService {
         .toList();
   }
 
+  /// Envía solicitud de amistad por @username.
   Future<void> sendContactRequest(String rawUsername) async {
     final username = rawUsername.trim().toLowerCase().replaceAll('@', '');
     if (username.isEmpty) throw Exception('Escribe un nombre de usuario.');
@@ -432,6 +442,7 @@ class ChatService {
     });
   }
 
+  /// Acepta una solicitud entrante.
   Future<void> acceptContactRequest(String peerId) async {
     await _supabase
         .from('contacts')
@@ -440,6 +451,7 @@ class ChatService {
         .eq('contact_id', currentUserId);
   }
 
+  /// Bloquea a un usuario en Supabase.
   Future<void> blockUser(String peerId) async {
     await _supabase.from('blocked_users').upsert({
       'blocker_id': currentUserId,
@@ -447,6 +459,7 @@ class ChatService {
     });
   }
 
+  /// Reporta a un usuario con opción de adjuntar últimos 5 mensajes descifrados.
   Future<void> reportUser({
     required String peerId,
     required String reason,
@@ -476,6 +489,7 @@ class ChatService {
     });
   }
 
+  /// Ejecuta la Edge Function `delete-account` y limpia toda la bóveda local y llaves.
   Future<void> deleteAccountPermanently() async {
     await stopListening();
     final response = await _supabase.functions.invoke('delete-account');

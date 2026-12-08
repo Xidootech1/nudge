@@ -308,6 +308,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
   }
 
   Widget _buildMessageItem(LocalMessage msg, bool isDark) {
+    // 1. Aviso de Nudge centrado
     if (msg.msgType == 'nudge' || msg.msgType == 'super_nudge') {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 10),
@@ -337,6 +338,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     final align = msg.isMine ? Alignment.centerRight : Alignment.centerLeft;
     final crossAlign = msg.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start;
 
+    // 2. Dibujo PNG transparente flotante (sin fondo ni borde)
     if (msg.msgType == 'drawing' && msg.localMediaPath != null) {
       final file = File(msg.localMediaPath!);
       return Align(
@@ -364,6 +366,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       );
     }
 
+    // 3. Burbuja de texto táctil (derecha enviada / izquierda recibida)
     final bubbleColor = msg.isMine
         ? (isDark ? const Color(0xFF1F242D) : const Color(0xFF121214))
         : (isDark ? const Color(0xFF16181D) : Colors.white);
@@ -456,6 +459,9 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
   }
 }
 
+// ============================================================================
+// LIENZO DE DIBUJO CON RECORTE AUTOMÁTICO A PNG TRANSPARENTE
+// ============================================================================
 class _DrawingCanvasSheet extends StatefulWidget {
   const _DrawingCanvasSheet();
 
