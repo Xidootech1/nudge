@@ -169,23 +169,18 @@ class LocalDbService {
   }
 
   /// Antes se podía restaurar el respaldo de otra cuenta y sus mensajes
-  /// quedaban mezclados aquí. Se quitan los mensajes "propios" que no envió
-  /// esta cuenta y, con ellos, las conversaciones donde esta cuenta nunca
-  /// escribió nada (eran del otro respaldo). Devuelve cuántos se borraron.
+  /// quedaban mezclados aquí. Se borra solo lo que seguro es ajeno: mensajes
+  /// "propios" que no envió esta cuenta, y conversaciones "con uno mismo"
+  /// (las del otro respaldo con esta cuenta). Los mensajes recibidos de un
+  /// contacto no se tocan: podrían ser legítimos. Devuelve cuántos se borraron.
   @visibleForTesting
-  static Future<int> purgeForeignMessages(Database db, String uid) async {
-    final foreign = await db.rawQuery(
-      'SELECT DISTINCT peer_id FROM messages WHERE is_mine = 1 AND sender_id != ?', [uid]);
-    if (foreign.isEmpty) return 0;
+  static Future<int> purgeForeignMessages(Database db, String uid) {
     return db.transaction((txn) async {
-      var removed = await txn.delete('messages', where: 'is_mine = 1 AND sender_id != ?', whereArgs: [uid]);
-      for (final row in foreign) {
-        final peer = row['peer_id'] as String;
-        final mine = await txn.rawQuery(
-            'SELECT 1 FROM messages WHERE peer_id = ? AND is_mine = 1 LIMIT 1', [peer]);
-        if (mine.isEmpty) removed += await txn.delete('messages', where: 'peer_id = ?', whereArgs: [peer]);
+      final removed = await txn.delete('messages',
+          where: '(is_mine = 1 AND sender_id != ?) OR peer_id = ?', whereArgs: [uid, uid]);
+      if (removed > 0) {
+        await txn.execute('DELETE FROM media WHERE message_id NOT IN (SELECT id FROM messages)');
       }
-      await txn.execute('DELETE FROM media WHERE message_id NOT IN (SELECT id FROM messages)');
       return removed;
     });
   }

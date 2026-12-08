@@ -274,21 +274,25 @@ class BackupService {
     final messages = data['messages'] as List<dynamic>;
     final media = (data['media'] as List<dynamic>?) ?? const [];
     final me = LocalDbService.instance.currentUserId;
-    // Respaldos sin 'owner' (anteriores): el dueño es quien envió los mensajes propios.
-    final owner = data['owner'] as String? ??
-        messages
-            .cast<Map<String, dynamic>>()
-            .where((m) => m['is_mine'] == 1)
-            .map((m) => m['sender_id'] as String?)
-            .firstWhere((_) => true, orElse: () => null);
-    if (owner != null && owner != me) {
+    // Respaldos sin 'owner' (anteriores): el dueño es quien envió los mensajes
+    // propios. Si salió de una bóveda ya mezclada puede haber varios: vale si
+    // esta cuenta es uno de ellos, y entonces se omiten los ajenos.
+    final owner = data['owner'] as String?;
+    final senders = {
+      for (final m in messages.cast<Map<String, dynamic>>())
+        if (m['is_mine'] == 1) m['sender_id'] as String?,
+    };
+    if (owner != null ? owner != me : senders.isNotEmpty && !senders.contains(me)) {
       throw const WrongAccountBackupException();
     }
+    bool foreign(Map<String, dynamic> m) =>
+        (m['is_mine'] == 1 && m['sender_id'] != me) || m['peer_id'] == me;
 
     final db = await LocalDbService.instance.database;
     await db.transaction((txn) async {
       for (final item in messages) {
         final row = item as Map<String, dynamic>;
+        if (foreign(row)) continue;
         await txn.insert(
           'messages',
           {
@@ -318,6 +322,6 @@ class BackupService {
       }
     });
 
-    return messages.length;
+    return messages.cast<Map<String, dynamic>>().where((m) => !foreign(m)).length;
   }
 }

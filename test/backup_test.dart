@@ -56,17 +56,30 @@ void main() {
     await expectLater(backups.restoreEnvelope(legacy, key), throwsA(isA<WrongAccountBackupException>()));
   });
 
-  test('se limpian los mensajes que dejó un respaldo ajeno restaurado antes', () async {
+  test('se limpian solo los mensajes que seguro son ajenos', () async {
     await openVaultAs('ana');
     await db.insert('messages', msg('a1', 'prueba', 'ana', true)); // de Ana
-    await db.insert('messages', msg('a2', 'prueba', 'prueba', false)); // de Ana
+    await db.insert('messages', msg('a2', 'carla', 'carla', false)); // recibido: se queda
     await db.insert('messages', msg('b1', 'carla', 'beto', true)); // ajeno
-    await db.insert('messages', msg('b2', 'carla', 'carla', false)); // ajeno
-    await db.insert('media', {'message_id': 'b2', 'data': Uint8List.fromList([1, 2, 3])});
+    await db.insert('messages', msg('b2', 'ana', 'ana', false)); // Beto hablando con Ana
+    await db.insert('media', {'message_id': 'b1', 'data': Uint8List.fromList([1, 2, 3])});
 
     expect(await LocalDbService.purgeForeignMessages(db, 'ana'), 2);
     expect((await db.query('messages')).map((m) => m['id']), unorderedEquals(['a1', 'a2']));
     expect(await db.query('media'), isEmpty);
     expect(await LocalDbService.purgeForeignMessages(db, 'ana'), 0);
+  });
+
+  test('un respaldo viejo ya mezclado se restaura a su dueño sin lo ajeno', () async {
+    await openVaultAs('ana');
+    await db.insert('messages', msg('a1', 'prueba', 'ana', true));
+    await db.insert('messages', msg('b1', 'carla', 'beto', true)); // mezcla previa
+    final key = backups.generateRecoveryKey();
+    final legacy = await backups.buildEnvelope(
+        protection: BackupProtection.recoveryKey, secret: key, includeOwner: false);
+    await db.delete('messages');
+
+    expect(await backups.restoreEnvelope(legacy, key), 1);
+    expect((await db.query('messages')).map((m) => m['id']), ['a1']);
   });
 }
