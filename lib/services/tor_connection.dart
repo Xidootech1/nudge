@@ -147,8 +147,12 @@ class TorHttpOverrides extends HttpOverrides {
 /// Conexión de Realtime por Tor. Se le da su propio HttpClient: el que
 /// dart:io usa por defecto para los WebSocket es uno compartido que pudo
 /// crearse antes de activar Tor.
-WebSocketChannel torWebSocket(String url, Map<String, String> headers) =>
-    IOWebSocketChannel.connect(Uri.parse(url), headers: headers, customClient: HttpClient());
+/// El puerto va explícito: sin él, wss:// llega a Tor como puerto 0 y lo rechaza.
+WebSocketChannel torWebSocket(String url, Map<String, String> headers) {
+  var uri = Uri.parse(url);
+  if (!uri.hasPort || uri.port == 0) uri = uri.replace(port: uri.isScheme('wss') ? 443 : 80);
+  return IOWebSocketChannel.connect(uri, headers: headers, customClient: HttpClient());
+}
 
 /// ¿El error es de red (servidor inalcanzable, bloqueado) y no de la cuenta?
 bool isNetworkError(Object e) =>

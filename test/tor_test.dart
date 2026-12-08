@@ -32,7 +32,8 @@ class _FakeTor {
         if (atyp == 3) {
           final len = b[4];
           if (b.length < 5 + len + 2) return;
-          requests.add('name:${String.fromCharCodes(b.sublist(5, 5 + len))}');
+          final port = (b[5 + len] << 8) | b[6 + len];
+          requests.add('name:${String.fromCharCodes(b.sublist(5, 5 + len))}:$port');
         } else {
           requests.add('ip:${b.sublist(4, atyp == 1 ? 8 : 20).join('.')}');
         }
@@ -60,7 +61,7 @@ void main() {
       );
       client.close(force: true);
     }, TorHttpOverrides(tor.server.port));
-    expect(tor.requests, ['name:nudge-prueba.supabase.co']);
+    expect(tor.requests, ['name:nudge-prueba.supabase.co:443']);
   });
 
   test('Realtime (WebSocket) también va por Tor', () async {
@@ -71,7 +72,7 @@ void main() {
       );
       await expectLater(channel.ready, throwsA(anything));
     }, TorHttpOverrides(tor.server.port));
-    expect(tor.requests, ['name:nudge-prueba.supabase.co']);
+    expect(tor.requests, ['name:nudge-prueba.supabase.co:443']);
   });
 
   test('puentes pegados: una línea por puente, sin el prefijo "Bridge"', () {
