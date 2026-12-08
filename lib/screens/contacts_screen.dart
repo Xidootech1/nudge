@@ -444,12 +444,69 @@ class _ContactsScreenState extends State<ContactsScreen> {
         : await _askNewBackupPassword();
     if (secret == null) return;
 
+    await _saveBackup(protection, secret);
+  }
+
+  Future<void> _saveBackup(BackupProtection protection, String secret) async {
+    if (!mounted) return;
+    final destination = await showDialog<BackupDestination>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('¿Dónde guardar el respaldo?'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, BackupDestination.file),
+            child: const ListTile(
+              leading: Icon(Icons.folder_rounded),
+              title: Text('En una carpeta del teléfono'),
+              subtitle: Text('Por ejemplo Descargas. No se borra si desinstalas Nudge.'),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, BackupDestination.share),
+            child: const ListTile(
+              leading: Icon(Icons.cloud_upload_rounded),
+              title: Text('En otra app'),
+              subtitle: Text('Drive, correo, Telegram… Lo más seguro si cambias de teléfono.'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (destination == null || !mounted) return;
+
+    BackupExportResult result;
     try {
       _snack('Cifrando respaldo…');
-      await BackupService.instance.exportEncryptedBackup(protection: protection, secret: secret);
+      result = await BackupService.instance.exportEncryptedBackup(
+        protection: protection,
+        secret: secret,
+        destination: destination,
+      );
     } catch (e) {
       _snack('No se pudo crear el respaldo: ${e.toString().replaceAll('Exception: ', '')}');
+      return;
     }
+    if (!mounted) return;
+    if (result == BackupExportResult.saved) {
+      _snack('Respaldo guardado. Antes de desinstalar Nudge, confirma que el archivo está ahí.');
+      return;
+    }
+    final retry = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('El respaldo NO se guardó'),
+        content: const Text(
+          'Cerraste la ventana sin elegir dónde guardarlo. Si desinstalas Nudge ahora, '
+          'perderás tus chats.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Ahora no')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Intentar de nuevo')),
+        ],
+      ),
+    );
+    if (retry == true) await _saveBackup(protection, secret);
   }
 
   Future<String?> _showNewRecoveryKey() {

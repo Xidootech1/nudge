@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
@@ -12,6 +13,13 @@ import 'local_db_service.dart';
 
 /// Cómo se protege un respaldo.
 enum BackupProtection { recoveryKey, password }
+
+/// Dónde se deja el respaldo: un archivo en una carpeta que elige la persona
+/// (sobrevive a desinstalar la app) o en otra app (Drive, correo…).
+enum BackupDestination { file, share }
+
+/// Qué pasó con el respaldo. [cancelled]: no quedó guardado en ningún lado.
+enum BackupExportResult { saved, cancelled }
 
 /// Respaldos cifrados `.nudgebackup`.
 ///
@@ -115,9 +123,10 @@ class BackupService {
 
   /// [secret] es la clave de recuperación (de [generateRecoveryKey]) o una
   /// contraseña de al menos 12 caracteres.
-  Future<void> exportEncryptedBackup({
+  Future<BackupExportResult> exportEncryptedBackup({
     required BackupProtection protection,
     required String secret,
+    required BackupDestination destination,
   }) async {
     final random = Random.secure();
     final salt = List<int>.generate(16, (_) => random.nextInt(256));
@@ -160,15 +169,30 @@ class BackupService {
       'ciphertext': base64Encode([...secretBox.cipherText, ...secretBox.mac.bytes]),
     });
 
-    final tempDir = await getTemporaryDirectory();
-    final stamp = DateTime.now().millisecondsSinceEpoch;
-    final file = File(p.join(tempDir.path, 'respaldo_$stamp.nudgebackup'));
-    await file.writeAsString(envelope);
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final name = 'respaldo_nudge_${now.year}-${two(now.month)}-${two(now.day)}_${two(now.hour)}${two(now.minute)}.nudgebackup';
 
+    if (destination == BackupDestination.file) {
+      final uri = await FilePicker.saveFile(
+        fileName: name,
+        bytes: Uint8List.fromList(utf8.encode(envelope)),
+        dialogTitle: 'Guardar respaldo de Nudge',
+      );
+      return uri == null ? BackupExportResult.cancelled : BackupExportResult.saved;
+    }
+
+    final tempDir = await getTemporaryDirectory();
+    final file = File(p.join(tempDir.path, name));
+    await file.writeAsString(envelope);
     try {
-      await SharePlus.instance.share(
+      final result = await SharePlus.instance.share(
         ShareParams(files: [XFile(file.path)], text: 'Copia de seguridad cifrada de Nudge'),
       );
+      // Cerrar el menú sin elegir una app no guarda nada: hay que decirlo.
+      return result.status == ShareResultStatus.dismissed
+          ? BackupExportResult.cancelled
+          : BackupExportResult.saved;
     } finally {
       // No dejar copias sueltas en la carpeta temporal.
       if (await file.exists()) await file.delete();
