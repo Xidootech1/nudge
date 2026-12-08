@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -17,6 +18,14 @@ enum BackupProtection { recoveryKey, password }
 /// Dónde se deja el respaldo: un archivo en una carpeta que elige la persona
 /// (sobrevive a desinstalar la app) o en otra app (Drive, correo…).
 enum BackupDestination { file, share }
+
+/// El respaldo es de otra cuenta de Nudge: no se mezcla con esta.
+class WrongAccountBackupException implements Exception {
+  const WrongAccountBackupException();
+  @override
+  String toString() =>
+      'Este respaldo es de otra cuenta de Nudge. Inicia sesión con esa cuenta para restaurarlo.';
+}
 
 /// Qué pasó con el respaldo. [cancelled]: no quedó guardado en ningún lado.
 enum BackupExportResult { saved, cancelled }
@@ -128,6 +137,18 @@ class BackupService {
     required String secret,
     required BackupDestination destination,
   }) async {
+    final envelope = await buildEnvelope(protection: protection, secret: secret);
+    return _deliver(envelope, destination);
+  }
+
+  /// El respaldo cifrado, como texto. Separado de [exportEncryptedBackup]
+  /// para poder probarlo.
+  @visibleForTesting
+  Future<String> buildEnvelope({
+    required BackupProtection protection,
+    required String secret,
+    @visibleForTesting bool includeOwner = true, // falso = como las versiones anteriores
+  }) async {
     final random = Random.secure();
     final salt = List<int>.generate(16, (_) => random.nextInt(256));
 
@@ -152,6 +173,8 @@ class BackupService {
     final media = await db.query('media');
     final payload = jsonEncode({
       'app': 'nudge',
+      // De quién es: restaurarlo en otra cuenta mezclaría conversaciones ajenas.
+      if (includeOwner) 'owner': LocalDbService.instance.currentUserId,
       'exported_at': DateTime.now().toUtc().toIso8601String(),
       'messages': rows,
       'media': [
@@ -161,14 +184,16 @@ class BackupService {
     });
 
     final secretBox = await _cipher.encrypt(utf8.encode(payload), secretKey: secretKey);
-    final envelope = jsonEncode({
+    return jsonEncode({
       'version': 2,
       'kdf': kdf,
       'salt': base64Encode(salt),
       'nonce': base64Encode(secretBox.nonce),
       'ciphertext': base64Encode([...secretBox.cipherText, ...secretBox.mac.bytes]),
     });
+  }
 
+  Future<BackupExportResult> _deliver(String envelope, BackupDestination destination) async {
     final now = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
     final name = 'respaldo_nudge_${now.year}-${two(now.month)}-${two(now.day)}_${two(now.hour)}${two(now.minute)}.nudgebackup';
@@ -213,7 +238,13 @@ class BackupService {
       throw Exception('Selecciona un archivo válido con extensión .nudgebackup');
     }
 
-    final envelope = jsonDecode(await File(filePath).readAsString()) as Map<String, dynamic>;
+    return restoreEnvelope(await File(filePath).readAsString(), secret);
+  }
+
+  /// Descifra y restaura un respaldo. Solo en la cuenta que lo creó.
+  @visibleForTesting
+  Future<int> restoreEnvelope(String envelopeText, String secret) async {
+    final envelope = jsonDecode(envelopeText) as Map<String, dynamic>;
     final version = (envelope['version'] as int?) ?? 1;
     final salt = base64Decode(envelope['salt'] as String);
     final nonce = base64Decode(envelope['nonce'] as String);
@@ -240,9 +271,21 @@ class BackupService {
     final clearBytes = await _cipher.decrypt(secretBox, secretKey: secretKey);
     final data = jsonDecode(utf8.decode(clearBytes)) as Map<String, dynamic>;
 
-    final db = await LocalDbService.instance.database;
     final messages = data['messages'] as List<dynamic>;
     final media = (data['media'] as List<dynamic>?) ?? const [];
+    final me = LocalDbService.instance.currentUserId;
+    // Respaldos sin 'owner' (anteriores): el dueño es quien envió los mensajes propios.
+    final owner = data['owner'] as String? ??
+        messages
+            .cast<Map<String, dynamic>>()
+            .where((m) => m['is_mine'] == 1)
+            .map((m) => m['sender_id'] as String?)
+            .firstWhere((_) => true, orElse: () => null);
+    if (owner != null && owner != me) {
+      throw const WrongAccountBackupException();
+    }
+
+    final db = await LocalDbService.instance.database;
     await db.transaction((txn) async {
       for (final item in messages) {
         final row = item as Map<String, dynamic>;

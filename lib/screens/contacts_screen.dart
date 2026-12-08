@@ -636,6 +636,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
     try {
       final count = await BackupService.instance.importEncryptedBackup(secret);
       if (count >= 0) _snack('Respaldo restaurado ($count mensajes recuperados).');
+    } on WrongAccountBackupException catch (e) {
+      _snack(e.toString());
     } catch (e) {
       _snack('No se pudo abrir el respaldo: revisa tu clave o contraseña.');
     }
