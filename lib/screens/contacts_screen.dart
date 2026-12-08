@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
 import '../services/backup_service.dart';
 import '../services/push_service.dart';
@@ -40,13 +38,104 @@ class _ContactsScreenState extends State<ContactsScreen> {
   @override
   void dispose() {
     _msgSub?.cancel();
+    _movedSub?.cancel();
     super.dispose();
   }
 
+  StreamSubscription<void>? _movedSub;
+
   Future<void> _initAll() async {
+    _movedSub = _chat.onAccountMoved.listen((_) => _handleAccountMoved());
+    if (!await _ensureProfile()) return;
     await _chat.startListening();
     unawaited(PushService.instance.register());
     await _refresh();
+  }
+
+  void _goToLogin() {
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => LoginScreen(onToggleTheme: widget.onToggleTheme)),
+      (_) => false,
+    );
+  }
+
+  /// Otro dispositivo abrió esta cuenta. Nudge funciona en un dispositivo a
+  /// la vez: este deja de leer el buzón para no borrar mensajes del otro.
+  Future<void> _handleAccountMoved() async {
+    await _chat.signOut(accountMoved: true);
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Tu cuenta se abrió en otro dispositivo'),
+        content: const Text(
+          'Nudge funciona en un dispositivo a la vez. Cerramos la sesión aquí. '
+          'Si vuelves a entrar en este teléfono, el otro se cerrará y tus '
+          'contactos verán que tu número de seguridad cambió.',
+        ),
+        actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Entendido'))],
+      ),
+    );
+    _goToLogin();
+  }
+
+  /// Cuentas creadas con confirmación de correo, o cuyo @usuario estaba
+  /// ocupado, pueden no tener perfil: se pide aquí. Devuelve false si se canceló.
+  Future<bool> _ensureProfile() async {
+    try {
+      if (await _chat.hasMyProfile()) return true;
+    } catch (_) {
+      // Sin red al abrir: seguir, la lista mostrará el error y se reintenta.
+      return true;
+    }
+    final suggested = await _chat.pendingUsername() ?? '';
+    if (!mounted) return false;
+    final userCtrl = TextEditingController(text: suggested);
+    final nameCtrl = TextEditingController();
+    String? error;
+    final done = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Elige tu @usuario'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: userCtrl,
+                decoration: InputDecoration(labelText: '@usuario', errorText: error),
+              ),
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(labelText: 'Nombre visible (opcional)'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Salir')),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  await _chat.createMyProfile(username: userCtrl.text, displayName: nameCtrl.text);
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                } catch (e) {
+                  setLocal(() => error = e.toString().replaceFirst('Exception: ', ''));
+                }
+              },
+              child: const Text('Continuar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    userCtrl.dispose();
+    nameCtrl.dispose();
+    if (done == true) return true;
+    await _chat.signOut();
+    _goToLogin();
+    return false;
   }
 
   Future<void> _refreshUnread() async {
@@ -286,15 +375,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 title: const Text('Cerrar sesión'),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  await _chat.stopListening();
-                  await PushService.instance.unregister();
-                  await Supabase.instance.client.auth.signOut();
-                  if (!mounted) return;
-                  Navigator.of(context).pushReplacement(
-                    MaterialPageRoute(
-                      builder: (_) => LoginScreen(onToggleTheme: widget.onToggleTheme),
-                    ),
-                  );
+                  await _chat.signOut();
+                  _goToLogin();
                 },
               ),
               const Divider(),
@@ -485,9 +567,11 @@ class _ContactsScreenState extends State<ContactsScreen> {
         ],
       ),
     );
-    final secret = ctrl.text.trim();
+    // Sin trim(): una contraseña puede empezar o terminar con espacio. La
+    // clave de recuperación ignora espacios por su cuenta.
+    final secret = ctrl.text;
     ctrl.dispose();
-    if (ok != true || secret.isEmpty) return;
+    if (ok != true || secret.trim().isEmpty) return;
 
     try {
       final count = await BackupService.instance.importEncryptedBackup(secret);
@@ -543,7 +627,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('Nudge', style: GoogleFonts.ibmPlexMono(fontWeight: FontWeight.bold)),
+        title: Text('Nudge', style: TextStyle(fontFamily: NudgeTheme.mono, fontWeight: FontWeight.bold)),
         actions: [
           IconButton(
             onPressed: _showAddContactDialog,
@@ -569,7 +653,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                   if (incoming.isNotEmpty) ...[
                     Text(
                       'SOLICITUDES PENDIENTES (${incoming.length})',
-                      style: GoogleFonts.ibmPlexMono(
+                      style: TextStyle(fontFamily: NudgeTheme.mono, 
                         fontSize: 11,
                         color: const Color(0xFF8A8D96),
                       ),
@@ -592,7 +676,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                   ],
                   Text(
                     'CONTACTOS (${active.length})',
-                    style: GoogleFonts.ibmPlexMono(
+                    style: TextStyle(fontFamily: NudgeTheme.mono, 
                       fontSize: 11,
                       color: const Color(0xFF8A8D96),
                     ),
@@ -745,7 +829,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
           ),
           child: Center(
             child: Text(
-              peer.displayName.substring(0, 1).toUpperCase(),
+              initialOf(peer.displayName),
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 18,

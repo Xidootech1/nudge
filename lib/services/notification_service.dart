@@ -58,7 +58,7 @@ class NotificationService {
       notificationDetails: const NotificationDetails(android: androidDetails),
     );
 
-    if (isNudge && isAppResumed && ((await Vibration.hasVibrator()) ?? false)) {
+    if (isNudge && isAppResumed && await Vibration.hasVibrator()) {
       Vibration.vibrate(pattern: [0, 90, 50, 140, 50, 200]);
     }
   }

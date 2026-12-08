@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
-import '../services/crypto_service.dart';
+import '../services/chat_service.dart';
 import '../services/local_db_service.dart';
 import 'contacts_screen.dart';
 
@@ -19,7 +18,6 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passCtrl = TextEditingController();
   final _usernameCtrl = TextEditingController();
   final _displayNameCtrl = TextEditingController();
-  final _crypto = CryptoService();
 
   bool _isSignUp = false;
   bool _loading = false;
@@ -43,10 +41,11 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
+    final username = ChatService.cleanUsername(_usernameCtrl.text);
     if (_isSignUp) {
-      final u = _usernameCtrl.text.trim().toLowerCase();
-      if (u.length < 3 || u.length > 24 || u.contains(' ')) {
-        _showMsg('El usuario debe tener entre 3 y 24 caracteres sin espacios.');
+      final invalid = ChatService.validateUsername(username);
+      if (invalid != null) {
+        _showMsg(invalid);
         return;
       }
     }
@@ -55,33 +54,32 @@ class _LoginScreenState extends State<LoginScreen> {
     final supabase = Supabase.instance.client;
 
     try {
-      // 1. Generar o recuperar llave pública X25519 del dispositivo
-      final publicKey = await _crypto.getOrCreatePublicKey();
-
       if (_isSignUp) {
-        final res = await supabase.auth.signUp(
-          email: email,
-          password: password,
-        );
+        // Antes de crear la cuenta, para no dejarla sin perfil.
+        final taken = await supabase
+            .from('profiles')
+            .select('id')
+            .eq('username', username)
+            .maybeSingle();
+        if (taken != null) {
+          _showMsg('@$username ya está en uso.');
+          return;
+        }
+
+        final res = await supabase.auth.signUp(email: email, password: password);
         if (res.user == null) throw Exception('No se pudo crear la cuenta.');
         if (res.session == null) {
+          // El perfil se crea al entrar por primera vez, con este @usuario.
+          await ChatService.instance.rememberPendingUsername(username);
           _showMsg('Revisa tu correo para confirmar la cuenta antes de entrar.');
           return;
         }
 
-        final username = _usernameCtrl.text.trim().toLowerCase();
-        final displayName = _displayNameCtrl.text.trim().isEmpty
-            ? username
-            : _displayNameCtrl.text.trim();
-
-        await supabase.from('profiles').upsert({
-          'id': res.user!.id,
-          'username': username,
-          'display_name': displayName,
-          'status': _selectedStatus.dbValue,
-          'public_key': publicKey,
-          'updated_at': DateTime.now().toIso8601String(),
-        });
+        await ChatService.instance.createMyProfile(
+          username: username,
+          displayName: _displayNameCtrl.text,
+          status: _selectedStatus,
+        );
       } else {
         final res = await supabase.auth.signInWithPassword(
           email: email,
@@ -91,8 +89,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
         await supabase.from('profiles').update({
           'status': _selectedStatus.dbValue,
-          'public_key': publicKey,
-          'updated_at': DateTime.now().toIso8601String(),
+          'updated_at': utcStamp(DateTime.now()),
         }).eq('id', res.user!.id);
       }
 
@@ -135,7 +132,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 children: [
                   Text(
                     'NUDGE // E2EE',
-                    style: GoogleFonts.ibmPlexMono(
+                    style: TextStyle(fontFamily: NudgeTheme.mono, 
                       fontSize: 12,
                       letterSpacing: 1.5,
                       color: const Color(0xFF8A8D96),
@@ -185,7 +182,7 @@ class _LoginScreenState extends State<LoginScreen> {
               Text(
                 'Estado inicial: ${_selectedStatus.label}',
                 textAlign: TextAlign.center,
-                style: GoogleFonts.ibmPlexMono(
+                style: TextStyle(fontFamily: NudgeTheme.mono, 
                   fontSize: 12,
                   color: statusColor,
                 ),

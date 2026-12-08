@@ -48,22 +48,34 @@ Future<bool> initFirebaseIfConfigured() async {
 const _mainPortName = 'nudge_main_sync';
 const _bgBusyName = 'nudge_bg_busy';
 
-/// Pide a la app viva que sincronice. Devuelve false si no contesta.
-Future<bool> _askMainIsolateToSync() async {
-  final main = IsolateNameServer.lookupPortByName(_mainPortName);
-  if (main == null) return false;
+/// Pregunta si el isolate registrado como [name] sigue vivo. Si Android lo
+/// cortó, su registro queda huérfano: se borra y se responde false.
+Future<bool> _isAlive(String name, {Duration wait = const Duration(seconds: 2)}) async {
+  final port = IsolateNameServer.lookupPortByName(name);
+  if (port == null) return false;
   final reply = ReceivePort();
   try {
-    main.send(reply.sendPort);
-    await reply.first.timeout(const Duration(seconds: 2));
+    port.send(reply.sendPort);
+    await reply.first.timeout(wait);
     return true;
   } on TimeoutException {
-    // Registro viejo de una app que ya se cerró.
-    IsolateNameServer.removePortNameMapping(_mainPortName);
+    IsolateNameServer.removePortNameMapping(name);
     return false;
   } finally {
     reply.close();
   }
+}
+
+/// Registra un puerto que contesta a [_isAlive] y ejecuta [onPing] con cada llamada.
+ReceivePort _registerAlive(String name, [void Function()? onPing]) {
+  final port = ReceivePort();
+  IsolateNameServer.removePortNameMapping(name);
+  IsolateNameServer.registerPortWithName(port.sendPort, name);
+  port.listen((msg) {
+    if (msg is SendPort) msg.send(true);
+    onPing?.call();
+  });
+  return port;
 }
 
 /// Corre en un isolate aparte cuando llega un aviso con la app minimizada o
@@ -75,11 +87,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   if (message.data['type'] != 'sync') return;
 
   WidgetsFlutterBinding.ensureInitialized();
-  if (await _askMainIsolateToSync()) return;
+  // ¿La app sigue viva? Entonces ella sincroniza (contestar ya se lo pide).
+  if (await _isAlive(_mainPortName)) return;
 
-  final busy = ReceivePort();
-  IsolateNameServer.removePortNameMapping(_bgBusyName);
-  IsolateNameServer.registerPortWithName(busy.sendPort, _bgBusyName);
+  final busy = _registerAlive(_bgBusyName);
   try {
     await _syncInBackground();
   } finally {
@@ -138,24 +149,20 @@ class PushService {
   /// Llamar una vez en main(): deja que el aviso push le pida a la app viva
   /// que sincronice, en vez de descifrar en paralelo.
   void attachMainIsolate() {
-    if (_mainPort != null) return;
-    final port = ReceivePort();
-    IsolateNameServer.removePortNameMapping(_mainPortName);
-    IsolateNameServer.registerPortWithName(port.sendPort, _mainPortName);
-    port.listen((msg) {
-      if (msg is SendPort) msg.send(true);
-      ChatService.instance.syncPendingMessages();
-    });
-    _mainPort = port;
+    _mainPort ??= _registerAlive(
+        _mainPortName, () => ChatService.instance.syncPendingMessages());
   }
 
   /// La app recién abierta espera (máximo 20 s) a que termine un aviso que
-  /// se estaba procesando con la app cerrada.
+  /// se estaba procesando con la app cerrada. Si ese proceso murió a la
+  /// mitad, no contesta y no se espera.
   Future<void> waitForBackgroundWork() async {
-    for (var i = 0; i < 40; i++) {
-      if (IsolateNameServer.lookupPortByName(_bgBusyName) == null) return;
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (DateTime.now().isBefore(deadline)) {
+      if (!await _isAlive(_bgBusyName, wait: const Duration(milliseconds: 500))) return;
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
+    IsolateNameServer.removePortNameMapping(_bgBusyName);
   }
 
   StreamSubscription<String>? _refreshSub;

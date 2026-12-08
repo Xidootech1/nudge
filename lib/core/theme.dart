@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 enum NudgeStatus {
   available('available', 'Disponible', Color(0xFF2EE66B)),
@@ -20,13 +19,22 @@ enum NudgeStatus {
   }
 }
 
+/// Inicial para el círculo del avatar. Toma la primera letra completa (un
+/// emoji cuenta como una) y "?" si el nombre está vacío.
+String initialOf(String name) {
+  final chars = name.trim().characters;
+  return chars.isEmpty ? '?' : chars.first.toUpperCase();
+}
+
 class NudgeTheme {
   static const accent = Color(0xFF00D4FF);
+
+  /// Tipografía incluida en la app (assets/fonts): no se descarga de Google.
+  static const mono = 'IBMPlexMono';
 
   static ThemeData get light => ThemeData(
         useMaterial3: true,
         brightness: Brightness.light,
-        fontFamily: GoogleFonts.inter().fontFamily,
         scaffoldBackgroundColor: const Color(0xFFF4F3EF),
         colorScheme: const ColorScheme.light(
           primary: Color(0xFF121214),
@@ -54,7 +62,6 @@ class NudgeTheme {
   static ThemeData get dark => ThemeData(
         useMaterial3: true,
         brightness: Brightness.dark,
-        fontFamily: GoogleFonts.inter().fontFamily,
         scaffoldBackgroundColor: const Color(0xFF0C0D10),
         colorScheme: const ColorScheme.dark(
           primary: Color(0xFFF4F4F4),

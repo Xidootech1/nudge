@@ -4,7 +4,6 @@ import 'dart:isolate';
 import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -29,9 +28,7 @@ class BackupService {
   BackupService._();
   static final BackupService instance = BackupService._();
 
-  static const _legacyPrivKeyStorage = 'nudge_x25519_private_key';
   static const _minPasswordLength = 12;
-  final _secureStorage = const FlutterSecureStorage();
   final _cipher = Chacha20.poly1305Aead();
 
   // ───────────── Clave de recuperación ─────────────
@@ -142,10 +139,16 @@ class BackupService {
 
     final db = await LocalDbService.instance.database;
     final rows = await db.query('messages', orderBy: 'created_at ASC');
+    // Los dibujos viajan dentro del respaldo (cifrado), no como rutas.
+    final media = await db.query('media');
     final payload = jsonEncode({
       'app': 'nudge',
       'exported_at': DateTime.now().toUtc().toIso8601String(),
       'messages': rows,
+      'media': [
+        for (final m in media)
+          {'id': m['message_id'], 'data': base64Encode(m['data'] as List<int>)},
+      ],
     });
 
     final secretBox = await _cipher.encrypt(utf8.encode(payload), secretKey: secretKey);
@@ -213,15 +216,9 @@ class BackupService {
     final clearBytes = await _cipher.decrypt(secretBox, secretKey: secretKey);
     final data = jsonDecode(utf8.decode(clearBytes)) as Map<String, dynamic>;
 
-    // Respaldos v1 traían la llave del cifrado anterior: se restaura solo para
-    // poder leer mensajes viejos que aún estuvieran en camino.
-    final legacyKey = data['private_key'] as String?;
-    if (version == 1 && legacyKey != null && legacyKey.isNotEmpty) {
-      await _secureStorage.write(key: _legacyPrivKeyStorage, value: legacyKey);
-    }
-
     final db = await LocalDbService.instance.database;
     final messages = data['messages'] as List<dynamic>;
+    final media = (data['media'] as List<dynamic>?) ?? const [];
     await db.transaction((txn) async {
       for (final item in messages) {
         final row = item as Map<String, dynamic>;
@@ -233,11 +230,22 @@ class BackupService {
             'sender_id': row['sender_id'],
             'msg_type': row['msg_type'],
             'content': row['content'],
-            'local_media_path': row['local_media_path'],
             'is_mine': row['is_mine'],
             'is_read': row['is_read'] ?? 1,
-            'created_at': row['created_at'],
+            // Respaldos viejos guardaban horas locales mezcladas con UTC.
+            'created_at': normalizeStamp(row['created_at'] as String),
+            'media_remote': row['media_remote'],
+            'media_key': row['media_key'],
+            'media_nonce': row['media_nonce'],
           },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      for (final item in media) {
+        final m = item as Map<String, dynamic>;
+        await txn.insert(
+          'media',
+          {'message_id': m['id'], 'data': base64Decode(m['data'] as String)},
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
       }

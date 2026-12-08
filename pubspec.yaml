@@ -32,18 +32,13 @@ dependencies:
     sdk: flutter
   material_ui: ^1.1.0
 
-  # The following adds the Cupertino Icons font to your application.
-  # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.8
   supabase_flutter: ^2.18.3
   cryptography: ^2.9.0
   flutter_secure_storage: ^11.2.0
   sqflite_sqlcipher: ^3.4.1
   path_provider: ^2.1.6
   path: ^1.9.1
-  audioplayers: ^6.8.1
   vibration: ^3.3.0
-  google_fonts: ^9.0.0
   share_plus: ^13.3.1
   file_picker: ^13.5.0
   flutter_local_notifications: ^23.0.4
@@ -61,6 +56,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  sqflite_common_ffi: ^2.4.7
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -72,6 +68,16 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  # Tipografía incluida (licencia OFL en assets/fonts/OFL.txt): sin descargas.
+  fonts:
+    - family: IBMPlexMono
+      fonts:
+        - asset: assets/fonts/IBMPlexMono-Regular.ttf
+        - asset: assets/fonts/IBMPlexMono-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/IBMPlexMono-Bold.ttf
+          weight: 700
 
   # To add assets to your application, add an assets section, like this:
   # assets:

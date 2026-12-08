@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:libsignal/libsignal.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -36,6 +35,14 @@ class IdentityChangedException implements Exception {
   String toString() => 'El número de seguridad de este contacto cambió.';
 }
 
+/// La cuenta se abrió en otro dispositivo, que publicó su propia llave.
+/// Este dispositivo deja de leer el buzón para no borrar mensajes ajenos.
+class AccountMovedException implements Exception {
+  const AccountMovedException();
+  @override
+  String toString() => 'Tu cuenta se abrió en otro dispositivo.';
+}
+
 /// Protocolo Signal (X3DH/PQXDH + Double Ratchet) sobre Supabase.
 ///
 /// Cada conversación tiene su propia sesión con secreto hacia adelante: si una
@@ -45,13 +52,11 @@ class SignalService {
   static final SignalService instance = SignalService._();
 
   static const deviceId = 1;
-  static const _ownerKey = 'nudge_signal_owner_v1';
   static const _minServerPreKeys = 20;
   static const _preKeyBatch = 100;
   static const _signedPreKeyMaxAge = Duration(days: 30);
 
   final _store = SignalStore.instance;
-  final _secure = const FlutterSecureStorage();
   final _locks = <String, Future<void>>{};
   Future<void>? _readyFuture;
   String? _readyFor;
@@ -87,38 +92,49 @@ class SignalService {
 
   bool _libReady = false;
 
-  /// Lo mínimo para descifrar: la librería cargada y la identidad de este
-  /// teléfono, que debe pertenecer a la cuenta actual.
+  /// Lo mínimo para descifrar: la librería cargada y la identidad de esta
+  /// cuenta en este teléfono. Sin llamadas de red si ya existe.
   Future<void> _ensureLocalOnly() async {
     if (_readyFuture != null && _readyFor == _myId) return _readyFuture!;
     if (!_libReady) {
       await LibSignal.init();
       _libReady = true;
     }
-    final owner = await _secure.read(key: _ownerKey);
-    if (owner != _myId || !await _store.hasLocalIdentity()) {
-      // Sin identidad propia no hay nada que descifrar todavía.
-      await ensureReady();
-    }
+    if (!await _store.hasLocalIdentity()) await ensureReady();
+  }
+
+  /// La llave de identidad que el servidor tiene publicada para [userId].
+  Future<String?> _publishedIdentity(String userId) async {
+    final row = await _supabase
+        .from('signal_identities')
+        .select('identity_key')
+        .eq('user_id', userId)
+        .maybeSingle();
+    return row?['identity_key'] as String?;
+  }
+
+  /// `false` si otro dispositivo publicó su llave para esta cuenta.
+  Future<bool> ownsAccount() async {
+    if (!await _store.hasLocalIdentity()) return false;
+    final remote = await _publishedIdentity(_myId);
+    final localPub = base64Encode((await _store.getIdentityKeyPair()).publicKey);
+    return remote == null || remote == localPub;
   }
 
   Future<void> _prepare(String me) async {
     await LibSignal.init();
 
-    final owner = await _secure.read(key: _ownerKey);
     var needsFullPublish = false;
-    if (owner != me || !await _store.hasLocalIdentity()) {
+    if (!await _store.hasLocalIdentity()) {
+      // Primera vez de esta cuenta en este teléfono: este pasa a ser su
+      // dispositivo (si había otro, se entera al abrir y cierra sesión).
       await _store.createLocalIdentity();
-      await _secure.write(key: _ownerKey, value: me);
       needsFullPublish = true;
     } else {
-      final remote = await _supabase
-          .from('signal_identities')
-          .select('identity_key')
-          .eq('user_id', me)
-          .maybeSingle();
+      final remote = await _publishedIdentity(me);
       final localPub = base64Encode((await _store.getIdentityKeyPair()).publicKey);
-      needsFullPublish = remote == null || remote['identity_key'] != localPub;
+      if (remote != null && remote != localPub) throw const AccountMovedException();
+      needsFullPublish = remote == null;
     }
 
     if (needsFullPublish) {
@@ -241,6 +257,8 @@ class SignalService {
       if (await _store.hasIdentityChange(peerId)) throw IdentityChangedException(peerId);
       if (!await _store.containsSession(peer)) {
         await _startSession(peerId);
+      } else {
+        await _checkPeerStillSame(peerId);
       }
       final msg = await _cipher.encrypt(peer, plaintext);
       return SignalEnvelope(type: msg.type.value, body: msg.ciphertext);
@@ -258,7 +276,13 @@ class SignalService {
         );
       } on LibSignalException catch (e) {
         if (e.code == LibSignalErrorCode.untrustedIdentity) {
-          await _store.markIdentityChanged(peerId);
+          // La llave nueva viene en el mensaje que inicia sesión.
+          final presented = type == CiphertextMessageType.preKey.value
+              ? PreKeySignalMessage.deserialize(data: body).identityKey()
+              : null;
+          final fallback = await _publishedIdentity(peerId);
+          final key = presented ?? (fallback == null ? null : base64Decode(fallback));
+          if (key != null) await _store.markIdentityChanged(peerId, Uint8List.fromList(key));
           throw IdentityChangedException(peerId);
         }
         rethrow;
@@ -275,7 +299,7 @@ class SignalService {
 
     final known = await _store.getIdentity(_peer(peerId));
     if (known != null && !_equals(known.serialize(), identityKey)) {
-      await _store.markIdentityChanged(peerId);
+      await _store.markIdentityChanged(peerId, identityKey);
       throw IdentityChangedException(peerId);
     }
 
@@ -297,6 +321,19 @@ class SignalService {
         .processPreKeyBundle(_peer(peerId), bundle);
   }
 
+  /// Si el contacto reinstaló, su sesión vieja ya no sirve: sus mensajes se
+  /// perderían. Se compara la llave publicada con la guardada antes de enviar.
+  Future<void> _checkPeerStillSame(String peerId) async {
+    final published = await _publishedIdentity(peerId);
+    if (published == null) return;
+    final known = await _store.getIdentity(_peer(peerId));
+    final publishedBytes = base64Decode(published);
+    if (known != null && !_equals(known.serialize(), publishedBytes)) {
+      await _store.markIdentityChanged(peerId, publishedBytes);
+      throw IdentityChangedException(peerId);
+    }
+  }
+
   // ───────────────────────── Verificación ─────────────────────────────
 
   Future<bool> hasIdentityChange(String peerId) => _store.hasIdentityChange(peerId);
@@ -310,7 +347,9 @@ class SignalService {
   /// está interceptando la conversación. `null` si aún no hay sesión.
   Future<String?> safetyNumber(String peerId) async {
     await ensureReady();
-    final remote = await _store.getIdentity(_peer(peerId));
+    // Si la llave cambió, se muestra el número de la NUEVA: es la que hay que
+    // comparar con el otro teléfono antes de aceptarla.
+    final remote = await _store.pendingIdentity(peerId) ?? await _store.getIdentity(_peer(peerId));
     if (remote == null) return null;
     final identity = await _store.getIdentityKeyPair();
     return Fingerprint(
@@ -323,12 +362,17 @@ class SignalService {
     ).displayString();
   }
 
-  /// Al cerrar sesión o borrar la cuenta.
-  Future<void> reset() async {
-    await _store.forgetLocalIdentity();
-    await _secure.delete(key: _ownerKey);
+  /// Al cerrar sesión: se conserva la identidad de la cuenta en este teléfono.
+  void forgetSessionCache() {
     _readyFuture = null;
     _readyFor = null;
+  }
+
+  /// Al borrar la cuenta, o si otro dispositivo la tomó: el próximo inicio de
+  /// sesión aquí crea una identidad nueva.
+  Future<void> reset() async {
+    await _store.forgetLocalIdentity();
+    forgetSessionCache();
   }
 
   // ───────────────────────── Utilidades ───────────────────────────────
