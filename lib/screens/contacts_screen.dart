@@ -83,7 +83,12 @@ class _ContactsScreenState extends State<ContactsScreen> {
   /// Cuentas creadas con confirmación de correo, o cuyo @usuario estaba
   /// ocupado, pueden no tener perfil: se pide aquí. Devuelve false si se canceló.
   Future<bool> _ensureProfile() async {
-    if (await _chat.hasMyProfile()) return true;
+    try {
+      if (await _chat.hasMyProfile()) return true;
+    } catch (_) {
+      // Sin red al abrir: seguir, la lista mostrará el error y se reintenta.
+      return true;
+    }
     final suggested = await _chat.pendingUsername() ?? '';
     if (!mounted) return false;
     final userCtrl = TextEditingController(text: suggested);
