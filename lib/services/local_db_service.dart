@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:math';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_sqlcipher/sqflite.dart';
@@ -83,7 +82,11 @@ class LocalDbService {
     return openDatabase(
       dbPath,
       password: password,
-      version: 2,
+      version: 3,
+      onOpen: (db) async {
+        // Cada escritura queda en disco antes de continuar (requisito de Signal).
+        await db.rawQuery('PRAGMA synchronous = FULL');
+      },
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE messages (
@@ -102,6 +105,7 @@ class LocalDbService {
         await db.execute('''
           CREATE INDEX idx_messages_peer ON messages (peer_id, created_at)
         ''');
+        await _createSignalTables(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -109,8 +113,26 @@ class LocalDbService {
             'ALTER TABLE messages ADD COLUMN is_read INTEGER NOT NULL DEFAULT 1',
           );
         }
+        if (oldVersion < 3) {
+          await _createSignalTables(db);
+        }
       },
     );
+  }
+
+  /// Estado del protocolo Signal (sesiones, pre-llaves, identidades de contactos).
+  static Future<void> _createSignalTables(Database db) async {
+    const statements = [
+      'CREATE TABLE IF NOT EXISTS signal_sessions (address TEXT PRIMARY KEY, record BLOB NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS signal_identities (address TEXT PRIMARY KEY, identity BLOB NOT NULL, pending INTEGER)',
+      'CREATE TABLE IF NOT EXISTS signal_prekeys (id INTEGER PRIMARY KEY, record BLOB NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS signal_signed_prekeys (id INTEGER PRIMARY KEY, record BLOB NOT NULL, created_at INTEGER NOT NULL DEFAULT 0)',
+      'CREATE TABLE IF NOT EXISTS signal_kyber_prekeys (id INTEGER PRIMARY KEY, record BLOB NOT NULL, last_resort INTEGER NOT NULL DEFAULT 1)',
+      'CREATE TABLE IF NOT EXISTS signal_kyber_used (kyber_id INTEGER NOT NULL, signed_id INTEGER NOT NULL, base_key BLOB NOT NULL, PRIMARY KEY (kyber_id, signed_id, base_key))',
+    ];
+    for (final sql in statements) {
+      await db.execute(sql);
+    }
   }
 
   Future<void> saveMessage({

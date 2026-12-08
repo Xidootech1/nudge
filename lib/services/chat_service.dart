@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:libsignal/libsignal.dart' show LibSignalException, LibSignalErrorCode;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -10,7 +12,7 @@ import '../core/theme.dart';
 import 'crypto_service.dart';
 import 'local_db_service.dart';
 import 'notification_service.dart';
-import 'package:flutter/widgets.dart';
+import 'signal/signal_service.dart';
 
 class ContactProfile {
   final String id;
@@ -54,13 +56,18 @@ class ChatService {
   final _supabase = Supabase.instance.client;
   final _crypto = CryptoService();
   final _localDb = LocalDbService.instance;
+  final _signal = SignalService.instance;
 
- RealtimeChannel? _inboxChannel;
+  RealtimeChannel? _inboxChannel;
   Timer? _syncTimer;
   String? activeChatPeerId;
   final Set<String> _processingIds = {};
   final _incomingController = StreamController<LocalMessage>.broadcast();
   Stream<LocalMessage> get onMessageReceived => _incomingController.stream;
+
+  /// Emite el id del contacto cuyo número de seguridad cambió.
+  final _identityChangedController = StreamController<String>.broadcast();
+  Stream<String> get onIdentityChanged => _identityChangedController.stream;
 
   String get currentUserId => _supabase.auth.currentUser!.id;
 
@@ -71,6 +78,12 @@ class ChatService {
     final token = _supabase.auth.currentSession?.accessToken;
     if (token != null) {
       _supabase.realtime.setAuth(token);
+    }
+
+    try {
+      await _signal.ensureReady();
+    } catch (e) {
+      debugPrint('No se pudieron publicar las llaves de Signal: $e');
     }
 
     await syncPendingMessages();
@@ -155,16 +168,49 @@ class ChatService {
         return;
       }
 
-      final senderPubKey = senderProfile['public_key'] as String;
       final senderName = (senderProfile['display_name'] as String?) ??
           (senderProfile['username'] as String?) ??
           'Contacto';
 
-      final plainText = await _crypto.decryptText(
-        ciphertextBase64: ciphertext,
-        nonceBase64: nonce,
-        senderPublicKeyBase64: senderPubKey,
-      );
+      // Si el número de seguridad de este contacto cambió, sus mensajes esperan
+      // en el servidor hasta que el usuario acepte la nueva llave.
+      if (await _signal.hasIdentityChange(senderId)) return;
+
+      String plainText;
+      String? fileKey;
+      String? fileNonce;
+      if (SignalEnvelope.isSignal(nonce)) {
+        final Uint8List clear;
+        try {
+          clear = await _signal.decrypt(
+            senderId,
+            SignalEnvelope.typeFrom(nonce),
+            base64Decode(ciphertext),
+          );
+        } on IdentityChangedException {
+          _identityChangedController.add(senderId);
+          return;
+        } on LibSignalException catch (e) {
+          // Un mensaje que no se puede descifrar no prueba nada sobre quién lo
+          // envió: se descarta sin tocar la sesión.
+          if (e.code != LibSignalErrorCode.duplicatedMessage) {
+            debugPrint('Mensaje descartado (${e.code.name}).');
+          }
+          await _supabase.from('pending_messages').delete().eq('id', msgId);
+          return;
+        }
+        final payload = jsonDecode(utf8.decode(clear)) as Map<String, dynamic>;
+        plainText = (payload['b'] as String?) ?? '';
+        fileKey = payload['k'] as String?;
+        fileNonce = payload['n'] as String?;
+      } else {
+        // Mensajes del cifrado anterior que aún estaban en camino.
+        plainText = await _crypto.decryptText(
+          ciphertextBase64: ciphertext,
+          nonceBase64: nonce,
+          senderPublicKeyBase64: senderProfile['public_key'] as String,
+        );
+      }
 
       String? localMediaPath;
       if (msgType == 'drawing' && mediaPath != null && mediaPath.isNotEmpty) {
@@ -172,11 +218,17 @@ class ChatService {
             .from('encrypted-drawings')
             .download(mediaPath);
 
-        final pngBytes = await _crypto.decryptBytes(
-          encryptedData: encryptedBytes,
-          nonceBase64: plainText,
-          senderPublicKeyBase64: senderPubKey,
-        );
+        final pngBytes = fileKey != null && fileNonce != null
+            ? await _crypto.decryptWithKey(
+                encryptedData: encryptedBytes,
+                keyBase64: fileKey,
+                nonceBase64: fileNonce,
+              )
+            : await _crypto.decryptBytes(
+                encryptedData: encryptedBytes,
+                nonceBase64: plainText,
+                senderPublicKeyBase64: senderProfile['public_key'] as String,
+              );
 
         final docsDir = await getApplicationDocumentsDirectory();
         final drawingsDir = Directory(p.join(docsDir.path, 'drawings'));
@@ -246,18 +298,7 @@ class ChatService {
     required String plainText,
     String msgType = 'text',
   }) async {
-    final encrypted = await _crypto.encryptText(
-      plainText: plainText,
-      remotePublicKeyBase64: peer.publicKey,
-    );
-
-    await _supabase.from('pending_messages').insert({
-      'sender_id': currentUserId,
-      'recipient_id': peer.id,
-      'msg_type': msgType,
-      'ciphertext': encrypted.ciphertext,
-      'nonce': encrypted.nonce,
-    });
+    await _sendSignal(peer: peer, msgType: msgType, payload: {'b': plainText});
 
     final nowIso = DateTime.now().toIso8601String();
     final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
@@ -288,10 +329,9 @@ class ChatService {
     required ContactProfile peer,
     required Uint8List pngBytes,
   }) async {
-    final encryptedFile = await _crypto.encryptBytes(
-      data: pngBytes,
-      remotePublicKeyBase64: peer.publicKey,
-    );
+    // Cada archivo lleva su propia llave aleatoria, que viaja dentro del
+    // mensaje cifrado con Signal.
+    final encryptedFile = await _crypto.encryptWithRandomKey(pngBytes);
 
     final fileName = '${DateTime.now().millisecondsSinceEpoch}.enc';
     final storagePath = '${peer.id}/$currentUserId/$fileName';
@@ -300,19 +340,17 @@ class ChatService {
         .from('encrypted-drawings')
         .uploadBinary(storagePath, encryptedFile.bytes);
 
-    final encryptedMeta = await _crypto.encryptText(
-      plainText: encryptedFile.nonce,
-      remotePublicKeyBase64: peer.publicKey,
-    );
-
-    await _supabase.from('pending_messages').insert({
-      'sender_id': currentUserId,
-      'recipient_id': peer.id,
-      'msg_type': 'drawing',
-      'ciphertext': encryptedMeta.ciphertext,
-      'nonce': encryptedMeta.nonce,
-      'media_path': storagePath,
-    });
+    try {
+      await _sendSignal(
+        peer: peer,
+        msgType: 'drawing',
+        payload: {'b': '', 'k': encryptedFile.keyBase64, 'n': encryptedFile.nonceBase64},
+        mediaPath: storagePath,
+      );
+    } catch (_) {
+      await _supabase.storage.from('encrypted-drawings').remove([storagePath]);
+      rethrow;
+    }
 
     final nowIso = DateTime.now().toIso8601String();
     final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
@@ -346,6 +384,39 @@ class ChatService {
       isMine: true,
       createdAt: nowIso,
     );
+  }
+
+  Future<void> _sendSignal({
+    required ContactProfile peer,
+    required String msgType,
+    required Map<String, dynamic> payload,
+    String? mediaPath,
+  }) async {
+    final envelope = await _signal.encrypt(
+      peer.id,
+      Uint8List.fromList(utf8.encode(jsonEncode(payload))),
+    );
+    // Regla del proyecto: sin .select().single() (RLS solo deja leer al destinatario).
+    await _supabase.from('pending_messages').insert({
+      'sender_id': currentUserId,
+      'recipient_id': peer.id,
+      'msg_type': msgType,
+      'ciphertext': base64Encode(envelope.body),
+      'nonce': envelope.marker,
+      'media_path': ?mediaPath,
+    });
+  }
+
+  // ───────────── Número de seguridad ─────────────
+
+  Future<bool> hasIdentityChange(String peerId) => _signal.hasIdentityChange(peerId);
+
+  Future<String?> safetyNumber(String peerId) => _signal.safetyNumber(peerId);
+
+  /// Acepta la nueva llave del contacto y descarga los mensajes que esperaban.
+  Future<void> acceptIdentityChange(String peerId) async {
+    await _signal.acceptIdentityChange(peerId);
+    await syncPendingMessages();
   }
 
   /// Obtiene mi perfil actual.
@@ -497,6 +568,7 @@ class ChatService {
       throw Exception('No se pudo eliminar la cuenta en el servidor.');
     }
 
+    await _signal.reset();
     await _localDb.wipeLocalVault();
     const secureStorage = FlutterSecureStorage();
     await secureStorage.deleteAll();

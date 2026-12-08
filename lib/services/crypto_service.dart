@@ -23,6 +23,18 @@ class EncryptedBytesPayload {
   });
 }
 
+/// Archivo cifrado con una llave de un solo uso.
+class EncryptedFile {
+  final Uint8List bytes;
+  final String keyBase64;
+  final String nonceBase64;
+
+  const EncryptedFile({required this.bytes, required this.keyBase64, required this.nonceBase64});
+}
+
+/// Cifrado heredado (X25519 estático). Los mensajes nuevos usan Signal
+/// (`signal/signal_service.dart`); esto queda para leer mensajes antiguos y
+/// para cifrar archivos con llaves aleatorias.
 class CryptoService {
   static const _privKeyStorage = 'nudge_x25519_private_key';
   final _storage = const FlutterSecureStorage();
@@ -135,5 +147,30 @@ class CryptoService {
     );
     final clearBytes = await _cipher.decrypt(secretBox, secretKey: secretKey);
     return Uint8List.fromList(clearBytes);
+  }
+
+  /// Cifra un archivo con una llave aleatoria nueva (ChaCha20-Poly1305).
+  Future<EncryptedFile> encryptWithRandomKey(Uint8List data) async {
+    final secretKey = await _cipher.newSecretKey();
+    final secretBox = await _cipher.encrypt(data, secretKey: secretKey);
+    return EncryptedFile(
+      bytes: Uint8List.fromList([...secretBox.cipherText, ...secretBox.mac.bytes]),
+      keyBase64: base64Encode(await secretKey.extractBytes()),
+      nonceBase64: base64Encode(secretBox.nonce),
+    );
+  }
+
+  Future<Uint8List> decryptWithKey({
+    required Uint8List encryptedData,
+    required String keyBase64,
+    required String nonceBase64,
+  }) async {
+    final cipherBytes = encryptedData.sublist(0, encryptedData.length - 16);
+    final macBytes = encryptedData.sublist(encryptedData.length - 16);
+    final clear = await _cipher.decrypt(
+      SecretBox(cipherBytes, nonce: base64Decode(nonceBase64), mac: Mac(macBytes)),
+      secretKey: SecretKey(base64Decode(keyBase64)),
+    );
+    return Uint8List.fromList(clear);
   }
 }
