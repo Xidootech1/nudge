@@ -169,9 +169,13 @@ class BackupService {
     }
 
     final db = await LocalDbService.instance.database;
-    final rows = await db.query('messages', orderBy: 'created_at ASC');
+    // Lo temporal (mensajes con temporizador y fotos de una vez) nunca entra
+    // en un respaldo: si no, sobreviviría a su borrado.
+    const keep = 'expire_secs IS NULL AND view_secs IS NULL';
+    final rows = await db.query('messages', where: keep, orderBy: 'created_at ASC');
     // Los dibujos viajan dentro del respaldo (cifrado), no como rutas.
-    final media = await db.query('media');
+    final media = await db.rawQuery(
+        'SELECT media.* FROM media JOIN messages ON messages.id = media.message_id WHERE $keep');
     final payload = jsonEncode({
       'app': 'nudge',
       // De quién es: restaurarlo en otra cuenta mezclaría conversaciones ajenas.
@@ -309,6 +313,9 @@ class BackupService {
             'media_remote': row['media_remote'],
             'media_key': row['media_key'],
             'media_nonce': row['media_nonce'],
+            'ref': row['ref'],
+            'blur': row['blur'] ?? 0,
+            'can_save': row['can_save'] ?? 0,
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );

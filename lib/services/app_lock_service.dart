@@ -318,6 +318,14 @@ class AppLockService extends ChangeNotifier {
     }
   }
 
+  /// Bloquea capturas mientras se ve algo protegido, aunque estén permitidas.
+  Future<void> forceSecure(bool on) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _secure.invokeMethod('forceSecure', on);
+    } catch (_) {}
+  }
+
   Future<void> setScreenshotsBlocked(bool on) async {
     if (!Platform.isAndroid) return;
     await _secure.invokeMethod('setBlockScreenshots', on);

@@ -49,6 +49,42 @@ class ContactProfile {
   }
 }
 
+/// Opciones que viajan DENTRO del mensaje cifrado (el servidor no las ve).
+class MessageOptions {
+  static const maxViewSecs = 15;
+
+  final String? ref;
+  final int? expireSecs;
+  final int? viewSecs;
+  final bool blur;
+  final bool canSave;
+
+  const MessageOptions({this.ref, this.expireSecs, this.viewSecs, this.blur = false, this.canSave = false});
+
+  Map<String, dynamic> toPayload() => {
+        'i': ?ref,
+        'e': ?expireSecs,
+        'v': ?viewSecs,
+        if (blur) 'bl': true,
+        if (canSave) 'dl': true,
+      };
+
+  factory MessageOptions.fromPayload(Map<String, dynamic> p) {
+    int? positive(Object? v) => v is int && v > 0 ? v : null;
+    final view = positive(p['v']);
+    final ref = p['i'];
+    return MessageOptions(
+      ref: ref is String && ref.length <= 64 ? ref : null,
+      // Máximo una semana: un valor absurdo no debe dejar un mensaje eterno
+      // que "parezca" temporal.
+      expireSecs: positive(p['e']) == null ? null : min(positive(p['e'])!, 7 * 24 * 3600),
+      viewSecs: view == null ? null : min(view, maxViewSecs),
+      blur: p['bl'] == true,
+      canSave: view == null && p['dl'] == true,
+    );
+  }
+}
+
 class ChatService {
   ChatService._();
   static final ChatService instance = ChatService._();
@@ -72,6 +108,10 @@ class ChatService {
   /// Emite el id del mensaje cuyo dibujo terminó de descargarse.
   final _mediaReadyController = StreamController<String>.broadcast();
   Stream<String> get onMediaReady => _mediaReadyController.stream;
+
+  /// Emite el id del contacto cuyo chat cambió por un borrado remoto.
+  final _chatChangedController = StreamController<String>.broadcast();
+  Stream<String> get onChatChanged => _chatChangedController.stream;
 
   /// La cuenta se abrió en otro dispositivo: hay que cerrar sesión aquí.
   final _accountMovedController = StreamController<void>.broadcast();
@@ -157,6 +197,7 @@ class ChatService {
   /// Descarga mensajes recibidos mientras estabas fuera del chat o desconectado.
   Future<void> syncPendingMessages() async {
     if (_supabase.auth.currentUser == null || _accountMoved) return;
+    await purgeExpired();
     await _retryPendingMedia();
     try {
       final myId = currentUserId;
@@ -245,15 +286,28 @@ class ChatService {
       String? fileKey;
       String? fileNonce;
       String? kind;
+      Map<String, dynamic> payload = const {};
       try {
-        final payload = jsonDecode(utf8.decode(clear)) as Map<String, dynamic>;
-        plainText = (payload['b'] as String?) ?? '';
-        fileKey = payload['k'] as String?;
-        fileNonce = payload['n'] as String?;
-        kind = payload['t'] as String?;
+        final decoded = jsonDecode(utf8.decode(clear));
+        if (decoded is Map<String, dynamic>) payload = decoded;
+        String? str(String k) => payload[k] is String ? payload[k] as String : null;
+        plainText = str('b') ?? '';
+        fileKey = str('k');
+        fileNonce = str('n');
+        kind = str('t');
       } on FormatException {
         // Contenido ilegible: se guarda vacío en vez de perderlo en silencio.
       }
+
+      // Órdenes de control ("borrar para ambos", "vaciar chat"). Viajan como
+      // texto normal, así que el servidor no las distingue de un mensaje.
+      final control = payload['x'];
+      if (control is String) {
+        await _applyControl(senderId, control, payload);
+        await _supabase.from('pending_messages').delete().eq('id', msgId);
+        return;
+      }
+      final opts = MessageOptions.fromPayload(payload);
 
       // Fotos y dibujos viajan igual ('drawing' en el servidor); solo el
       // contenido cifrado dice cuál es, así el servidor tampoco lo sabe.
@@ -278,6 +332,11 @@ class ChatService {
         isRead: isInsideActiveChat,
         createdAt: createdAt,
         mediaPending: hasMedia,
+        ref: opts.ref,
+        expireSecs: opts.expireSecs,
+        viewSecs: isPhoto ? opts.viewSecs : null,
+        blur: isPhoto && opts.blur,
+        canSave: isPhoto && opts.canSave,
       );
 
       await _localDb.saveMessage(
@@ -290,6 +349,11 @@ class ChatService {
         isRead: isInsideActiveChat,
         createdAt: localMsg.createdAt,
         pendingMedia: pending,
+        ref: localMsg.ref,
+        expireSecs: localMsg.expireSecs,
+        viewSecs: localMsg.viewSecs,
+        blur: localMsg.blur,
+        canSave: localMsg.canSave,
       );
 
       // El archivo del dibujo se queda en el servidor hasta descargarlo.
@@ -298,11 +362,14 @@ class ChatService {
       _incomingController.add(localMsg);
 
       final isNudge = msgType == 'nudge' || msgType == 'super_nudge';
+      // Lo temporal no se copia en la notificación: ahí no se borraría.
       final preview = isNudge
           ? 'Te envió un zumbido'
           : isPhoto
-              ? '📷 Te envió una foto'
-              : (isDrawing ? '🎨 Envió un dibujo' : plainText);
+              ? (localMsg.viewSecs != null ? '📷 Te envió una foto temporal' : '📷 Te envió una foto')
+              : isDrawing
+                  ? '🎨 Envió un dibujo'
+                  : (localMsg.expireSecs != null ? '⏱ Mensaje temporal' : plainText);
 
       await NotificationService.instance.notifyIncoming(
         senderName: senderName,
@@ -317,6 +384,56 @@ class ChatService {
     } finally {
       _processingIds.remove(msgId);
     }
+  }
+
+  Future<void> _applyControl(String senderId, String control, Map<String, dynamic> payload) async {
+    switch (control) {
+      case 'del':
+        final refs = (payload['r'] as List?)?.whereType<String>().toList() ?? const <String>[];
+        await _localDb.deleteFromPeer(senderId, refs);
+      case 'clear':
+        await _localDb.clearChat(senderId);
+      default:
+        return; // Orden desconocida (de una versión más nueva): se ignora.
+    }
+    _chatChangedController.add(senderId);
+  }
+
+  // ───────────── Borrar y temporales ─────────────
+
+  /// Borra mensajes solo en este teléfono.
+  Future<void> deleteForMe(List<LocalMessage> messages) =>
+      _localDb.deleteMessages([for (final m in messages) m.id]);
+
+  /// Borra mensajes propios en los dos teléfonos. Los mensajes de versiones
+  /// anteriores no tienen identificador común y solo se borran aquí.
+  Future<void> deleteForBoth(ContactProfile peer, List<LocalMessage> messages) async {
+    final refs = [for (final m in messages) if (m.isMine && m.ref != null) m.ref!];
+    if (refs.isNotEmpty) {
+      await _sendSignal(peer: peer, msgType: 'text', payload: {'x': 'del', 'r': refs});
+    }
+    await deleteForMe(messages);
+  }
+
+  /// Vacía la conversación en los dos teléfonos.
+  Future<void> clearChatForBoth(ContactProfile peer) async {
+    await _sendSignal(peer: peer, msgType: 'text', payload: {'x': 'clear'});
+    await _localDb.clearChat(peer.id);
+  }
+
+  /// Borra los temporales vencidos y avisa a la pantalla.
+  Future<int> purgeExpired() async {
+    try {
+      return await _localDb.purgeExpired();
+    } catch (e) {
+      debugPrint('No se pudieron borrar los temporales: $e');
+      return 0;
+    }
+  }
+
+  static String _newRef() {
+    final rnd = Random.secure();
+    return base64UrlEncode(List<int>.generate(12, (_) => rnd.nextInt(256)));
   }
 
   Future<void> _deleteEnvelope(String msgId, String? mediaPath) async {
@@ -383,52 +500,91 @@ class ChatService {
     required ContactProfile peer,
     required String plainText,
     String msgType = 'text',
+    int? expireSecs,
   }) async {
-    await _sendSignal(peer: peer, msgType: msgType, payload: {'b': plainText});
+    final opts = MessageOptions(ref: _newRef(), expireSecs: expireSecs);
+    await _sendSignal(peer: peer, msgType: msgType, payload: {'b': plainText, ...opts.toPayload()});
 
-    final nowIso = utcStamp(DateTime.now());
-    final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
-
-    await _localDb.saveMessage(
-      id: localId,
+    final now = DateTime.now();
+    final message = LocalMessage(
+      id: 'local_${now.microsecondsSinceEpoch}',
       peerId: peer.id,
       senderId: currentUserId,
       msgType: msgType,
       content: plainText,
       isMine: true,
-      createdAt: nowIso,
+      createdAt: utcStamp(now),
+      ref: opts.ref,
+      expireSecs: expireSecs,
+      // En el teléfono de quien envía, la cuenta atrás empieza al enviar.
+      expiresAt: expireSecs == null ? null : utcStamp(now.add(Duration(seconds: expireSecs))),
     );
-
-    return LocalMessage(
-      id: localId,
-      peerId: peer.id,
-      senderId: currentUserId,
-      msgType: msgType,
-      content: plainText,
-      isMine: true,
-      createdAt: nowIso,
-    );
+    await _saveOwn(message);
+    return message;
   }
+
+  Future<void> _saveOwn(LocalMessage m, {Uint8List? media}) => _localDb.saveMessage(
+        id: m.id,
+        peerId: m.peerId,
+        senderId: m.senderId,
+        msgType: m.msgType,
+        content: m.content,
+        isMine: true,
+        createdAt: m.createdAt,
+        media: media,
+        ref: m.ref,
+        expireSecs: m.expireSecs,
+        expiresAt: m.expiresAt,
+        viewSecs: m.viewSecs,
+        blur: m.blur,
+        canSave: m.canSave,
+      );
 
   /// Cifra un dibujo PNG transparente, lo sube al bucket privado y envía la referencia.
   Future<LocalMessage> sendEncryptedDrawing({
     required ContactProfile peer,
     required Uint8List pngBytes,
+    int? expireSecs,
   }) =>
-      _sendMedia(peer: peer, bytes: pngBytes, localType: 'drawing', label: '[Dibujo]');
+      _sendMedia(
+          peer: peer,
+          bytes: pngBytes,
+          localType: 'drawing',
+          label: '[Dibujo]',
+          opts: MessageOptions(ref: _newRef(), expireSecs: expireSecs));
 
   /// Envía una foto ya limpia de metadatos (ver PhotoService.sanitize).
+  /// [viewSecs] (1 a 15) la vuelve temporal: se ve una vez y se borra.
   Future<LocalMessage> sendEncryptedPhoto({
     required ContactProfile peer,
     required Uint8List jpegBytes,
+    int? expireSecs,
+    int? viewSecs,
+    bool blur = false,
+    bool canSave = false,
   }) =>
-      _sendMedia(peer: peer, bytes: jpegBytes, localType: 'image', label: '[Foto]', kind: 'photo');
+      _sendMedia(
+        peer: peer,
+        bytes: jpegBytes,
+        localType: 'image',
+        label: '[Foto]',
+        kind: 'photo',
+        opts: MessageOptions(
+          ref: _newRef(),
+          expireSecs: expireSecs,
+          viewSecs: viewSecs?.clamp(1, MessageOptions.maxViewSecs),
+          blur: blur,
+          // Una foto temporal nunca se puede guardar.
+          canSave: viewSecs == null && canSave,
+        ),
+      );
 
   Future<LocalMessage> _sendMedia({
     required ContactProfile peer,
     required Uint8List bytes,
     required String localType,
     required String label,
+    required MessageOptions opts,
     String? kind,
   }) async {
     // Cada archivo lleva su propia llave aleatoria, que viaja dentro del
@@ -451,6 +607,7 @@ class ChatService {
           'k': encryptedFile.keyBase64,
           'n': encryptedFile.nonceBase64,
           't': ?kind,
+          ...opts.toPayload(),
         },
         mediaPath: storagePath,
       );
@@ -459,30 +616,25 @@ class ChatService {
       rethrow;
     }
 
-    final nowIso = utcStamp(DateTime.now());
-    final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
-
+    final now = DateTime.now();
+    final message = LocalMessage(
+      id: 'local_${now.microsecondsSinceEpoch}',
+      peerId: peer.id,
+      senderId: currentUserId,
+      msgType: localType,
+      content: label,
+      isMine: true,
+      createdAt: utcStamp(now),
+      ref: opts.ref,
+      expireSecs: opts.expireSecs,
+      expiresAt: opts.expireSecs == null ? null : utcStamp(now.add(Duration(seconds: opts.expireSecs!))),
+      viewSecs: opts.viewSecs,
+      blur: opts.blur,
+      canSave: true, // Quien la tomó siempre puede guardarla.
+    );
     // El archivo se guarda dentro de la bóveda cifrada, no suelto en disco.
-    await _localDb.saveMessage(
-      id: localId,
-      peerId: peer.id,
-      senderId: currentUserId,
-      msgType: localType,
-      content: label,
-      isMine: true,
-      createdAt: nowIso,
-      media: bytes,
-    );
-
-    return LocalMessage(
-      id: localId,
-      peerId: peer.id,
-      senderId: currentUserId,
-      msgType: localType,
-      content: label,
-      isMine: true,
-      createdAt: nowIso,
-    );
+    await _saveOwn(message, media: bytes);
+    return message;
   }
 
   Future<void> _sendSignal({

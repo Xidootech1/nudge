@@ -25,13 +25,22 @@ class MainActivity : FlutterFragmentActivity() {
                     "setBlockScreenshots" -> {
                         val on = call.arguments as? Boolean ?: true
                         prefs().edit().putBoolean(KEY_BLOCK, on).commit()
-                        applySecure(on)
+                        applySecure(on || forced)
+                        result.success(null)
+                    }
+                    // Mientras se ve una foto temporal o protegida, sin capturas
+                    // aunque el usuario las haya permitido en Seguridad.
+                    "forceSecure" -> {
+                        forced = call.arguments as? Boolean ?: false
+                        applySecure(forced || prefs().getBoolean(KEY_BLOCK, true))
                         result.success(null)
                     }
                     else -> result.notImplemented()
                 }
             }
     }
+
+    private var forced = false
 
     private fun prefs() = getSharedPreferences("nudge_security", MODE_PRIVATE)
 
