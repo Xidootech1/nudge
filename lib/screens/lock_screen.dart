@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/theme.dart';
 import '../services/app_lock_service.dart';
+import '../services/two_factor_service.dart';
 
 /// Pantalla de candado. Se dibuja encima de toda la app (ver NudgeApp.builder)
 /// mientras [AppLockService.isLocked] sea verdadero.
@@ -20,6 +21,7 @@ class _LockScreenState extends State<LockScreen> {
   final _passCtrl = TextEditingController();
   final _accountCtrl = TextEditingController();
   bool _forgotMode = false;
+  bool _needCode = false;
   String _pin = '';
   bool _checking = false;
   String? _error;
@@ -84,10 +86,21 @@ class _LockScreenState extends State<LockScreen> {
       _error = null;
     });
     try {
-      await Supabase.instance.client.auth.signInWithPassword(email: email, password: password);
+      if (_needCode) {
+        // Segundo paso: el código de la app de autenticación.
+        await TwoFactorService.instance.verifyActive(password);
+      } else {
+        await Supabase.instance.client.auth.signInWithPassword(email: email, password: password);
+        if (TwoFactorService.instance.needsCode) {
+          if (mounted) setState(() => _needCode = true);
+          return;
+        }
+      }
       await _lock.resetAfterAccountCheck();
     } catch (_) {
-      if (mounted) setState(() => _error = 'La contraseña de la cuenta no es correcta.');
+      if (mounted) {
+        setState(() => _error = _needCode ? 'Código incorrecto.' : 'La contraseña de la cuenta no es correcta.');
+      }
     } finally {
       _accountCtrl.clear();
       if (mounted) setState(() => _checking = false);
@@ -126,11 +139,15 @@ class _LockScreenState extends State<LockScreen> {
                     ),
                     const SizedBox(height: 12),
                     TextField(
+                      key: ValueKey(_needCode),
                       controller: _accountCtrl,
-                      obscureText: true,
+                      obscureText: !_needCode,
                       autofocus: true,
                       enabled: !_checking,
-                      decoration: const InputDecoration(labelText: 'Contraseña de la cuenta'),
+                      keyboardType: _needCode ? TextInputType.number : TextInputType.visiblePassword,
+                      decoration: InputDecoration(
+                        labelText: _needCode ? 'Código de tu app de autenticación' : 'Contraseña de la cuenta',
+                      ),
                       onSubmitted: (_) => _checkAccountPassword(),
                     ),
                     const SizedBox(height: 12),
@@ -192,13 +209,17 @@ class _LockScreenState extends State<LockScreen> {
                       icon: const Icon(Icons.fingerprint),
                       label: const Text('Usar huella o rostro'),
                     ),
-                  TextButton(
-                    onPressed: () => setState(() {
-                      _forgotMode = !_forgotMode;
-                      _error = null;
-                    }),
-                    child: Text(_forgotMode ? 'Volver' : (isPin ? '¿Olvidaste tu PIN?' : '¿Olvidaste tu contraseña?')),
-                  ),
+                  // Tras la contraseña la sesión ya cambió: hay que terminar con el código.
+                  if (!_needCode)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _forgotMode = !_forgotMode;
+                        _error = null;
+                      }),
+                      child: Text(
+                        _forgotMode ? 'Volver' : (isPin ? '¿Olvidaste tu PIN?' : '¿Olvidaste tu contraseña?'),
+                      ),
+                    ),
                 ],
               ),
             ),

@@ -10,6 +10,8 @@ import 'services/tor_connection.dart';
 import 'screens/tor_boot_screen.dart';
 import 'screens/lock_screen.dart';
 import 'services/app_lock_service.dart';
+import 'services/two_factor_service.dart';
+import 'screens/two_factor_screen.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 Future<void> main() async {
@@ -77,6 +79,7 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
       AppLockService.instance.onResumed();
     }
     if (Supabase.instance.client.auth.currentSession == null) return;
+    if (TwoFactorService.instance.needsCode) return;
     if (state == AppLifecycleState.resumed) {
       ChatService.instance.startListening();
     } else if (state == AppLifecycleState.paused) {
@@ -94,6 +97,8 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final hasSession = Supabase.instance.client.auth.currentSession != null;
+    // Sesión abierta con contraseña pero sin el código de 2FA todavía.
+    final needsCode = hasSession && TwoFactorService.instance.needsCode;
 
     return MaterialApp(
       title: 'Nudge',
@@ -114,9 +119,14 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
           ],
         ),
       ),
-      home: hasSession
-          ? ContactsScreen(onToggleTheme: _toggleTheme)
-          : LoginScreen(onToggleTheme: _toggleTheme),
+      home: needsCode
+          ? TwoFactorScreen(
+              onVerified: () => setState(() {}),
+              onSignOut: () => setState(() {}),
+            )
+          : hasSession
+              ? ContactsScreen(onToggleTheme: _toggleTheme)
+              : LoginScreen(onToggleTheme: _toggleTheme),
     );
   }
 }

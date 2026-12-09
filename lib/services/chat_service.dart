@@ -16,6 +16,7 @@ import 'local_db_service.dart';
 import 'notification_service.dart';
 import 'push_service.dart';
 import 'signal/signal_service.dart';
+import 'two_factor_service.dart';
 
 class ContactProfile {
   final String id;
@@ -129,7 +130,9 @@ class ChatService {
 
   Future<void> _start() async {
     await stopListening();
-    if (_accountMoved) return;
+    // Sin el código de 2FA el servidor no deja leer nada; además una lectura
+    // vacía de las llaves no debe confundirse con "la cuenta se movió".
+    if (_accountMoved || TwoFactorService.instance.needsCode) return;
     // Si un aviso push estaba descifrando con la app cerrada, esperar.
     await PushService.instance.waitForBackgroundWork();
 
@@ -198,6 +201,7 @@ class ChatService {
   /// Descarga mensajes recibidos mientras estabas fuera del chat o desconectado.
   Future<void> syncPendingMessages() async {
     if (_supabase.auth.currentUser == null || _accountMoved) return;
+    if (TwoFactorService.instance.needsCode) return;
     await purgeExpired();
     await _retryPendingMedia();
     try {

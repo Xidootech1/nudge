@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../services/app_lock_service.dart';
+import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
 import '../services/chat_service.dart';
+import '../services/two_factor_service.dart';
 
 /// Ajustes de seguridad de este dispositivo: capturas y candado.
 class SecurityScreen extends StatefulWidget {
@@ -20,6 +24,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
   bool _bioAvailable = false;
   int? _inactivityMonths;
 
+  /// null = cargando; luego si la verificación en dos pasos está activa.
+  bool? _twoFactorOn;
+
   static const _lockAfterOptions = {
     0: 'Al salir de la app',
     60: 'Después de 1 minuto',
@@ -37,11 +44,16 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final shots = await _lock.screenshotsBlocked();
     final bio = await _lock.biometricsAvailable();
     final months = await ChatService.instance.touchActivity();
+    bool? twoFactor;
+    try {
+      twoFactor = await TwoFactorService.instance.activeFactor() != null;
+    } catch (_) {}
     if (mounted) {
       setState(() {
         _blockShots = shots;
         _bioAvailable = bio;
         _inactivityMonths = months;
+        _twoFactorOn = twoFactor;
       });
     }
   }
@@ -173,6 +185,129 @@ class _SecurityScreenState extends State<SecurityScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _enableTwoFactor() async {
+    final _Enrollment enroll;
+    try {
+      final r = await TwoFactorService.instance.startEnroll();
+      enroll = _Enrollment(r.id, r.totp!.secret, r.totp!.uri);
+    } catch (e) {
+      _snack('No se pudo empezar: $e');
+      return;
+    }
+    if (!mounted) return;
+    final codeCtrl = TextEditingController();
+    String? error;
+    var busy = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Activar verificación en dos pasos'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('1. Abre tu app de autenticación (Aegis, Google Authenticator…) y escanea el código, '
+                    'o agrega a mano la clave.'),
+                const SizedBox(height: 12),
+                Container(
+                  color: Colors.white,
+                  padding: const EdgeInsets.all(8),
+                  child: QrImageView(data: enroll.uri, size: 180),
+                ),
+                const SizedBox(height: 8),
+                SelectableText(enroll.secret,
+                    textAlign: TextAlign.center, style: const TextStyle(fontFamily: 'IBMPlexMono', fontSize: 13)),
+                TextButton.icon(
+                  onPressed: () => Clipboard.setData(ClipboardData(text: enroll.secret)),
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: const Text('Copiar clave'),
+                ),
+                const Text(
+                  'Guarda esta clave en un lugar seguro: si pierdes el teléfono con la app de autenticación, '
+                  'la necesitas para volver a entrar.',
+                  style: TextStyle(fontSize: 12, color: Colors.orangeAccent),
+                ),
+                const SizedBox(height: 12),
+                const Text('2. Escribe el código de 6 dígitos que muestra la app.'),
+                TextField(
+                  controller: codeCtrl,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  decoration: const InputDecoration(counterText: '', hintText: '000000'),
+                ),
+                if (error != null) Text(error!, style: const TextStyle(color: Colors.redAccent)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: busy ? null : () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setLocal(() {
+                        busy = true;
+                        error = null;
+                      });
+                      try {
+                        await TwoFactorService.instance.verify(enroll.id, codeCtrl.text.trim());
+                        if (ctx.mounted) Navigator.pop(ctx, true);
+                      } catch (_) {
+                        setLocal(() => error = 'Código incorrecto. Revisa la hora del teléfono e inténtalo de nuevo.');
+                      } finally {
+                        if (ctx.mounted) setLocal(() => busy = false);
+                      }
+                    },
+              child: const Text('Activar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    codeCtrl.dispose();
+    if (ok == true && mounted) {
+      setState(() => _twoFactorOn = true);
+      _snack('Verificación en dos pasos activada.');
+    }
+  }
+
+  Future<void> _disableTwoFactor() async {
+    final codeCtrl = TextEditingController();
+    final code = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('¿Desactivar verificación en dos pasos?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Escribe un código actual de tu app de autenticación para confirmar.'),
+            TextField(
+              controller: codeCtrl,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              decoration: const InputDecoration(counterText: '', hintText: '000000'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, codeCtrl.text.trim()), child: const Text('Desactivar')),
+        ],
+      ),
+    );
+    codeCtrl.dispose();
+    if (code == null || code.isEmpty) return;
+    try {
+      await TwoFactorService.instance.disable(code);
+      if (mounted) setState(() => _twoFactorOn = false);
+    } catch (_) {
+      _snack('Código incorrecto. No se desactivó.');
+    }
+  }
+
   Future<void> _setInactivity(int months) async {
     try {
       await ChatService.instance.setInactivityMonths(months);
@@ -257,6 +392,15 @@ class _SecurityScreenState extends State<SecurityScreen> {
           ],
           const Divider(),
           const _Header('Cuenta'),
+          SwitchListTile(
+            secondary: const Icon(Icons.verified_user_outlined),
+            title: const Text('Verificación en dos pasos'),
+            subtitle: Text(_twoFactorOn == null
+                ? 'No disponible ahora mismo.'
+                : 'Al iniciar sesión en otro dispositivo se pide un código de tu app de autenticación.'),
+            value: _twoFactorOn ?? false,
+            onChanged: _twoFactorOn == null ? null : (on) => on ? _enableTwoFactor() : _disableTwoFactor(),
+          ),
           ListTile(
             leading: const Icon(Icons.auto_delete_outlined),
             title: const Text('Borrar mi cuenta si no la uso en'),
@@ -292,4 +436,12 @@ class _Header extends StatelessWidget {
       style: TextStyle(color: Theme.of(context).colorScheme.secondary, fontWeight: FontWeight.w600),
     ),
   );
+}
+
+/// Lo que hace falta del alta de 2FA (id del factor, clave y enlace otpauth).
+class _Enrollment {
+  final String id;
+  final String secret;
+  final String uri;
+  const _Enrollment(this.id, this.secret, this.uri);
 }
