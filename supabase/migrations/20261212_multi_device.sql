@@ -228,7 +228,11 @@ as $$
   where d.user_id = p_user and d.removed_at is null
     and public.nudge_my_device() is not null
     and (p_user = auth.uid() or public.signal_are_contacts(auth.uid(), p_user))
-    and not exists (select 1 from public.blocked_users b where b.blocker_id = p_user and b.blocked_id = auth.uid())
+    and not exists (
+      select 1 from public.blocked_users b
+      where (b.blocker_id = p_user and b.blocked_id = auth.uid())
+         or (b.blocker_id = auth.uid() and b.blocked_id = p_user)
+    )
   order by d.device_id;
 $$;
 
@@ -247,7 +251,12 @@ declare
 begin
   if me is null or public.nudge_my_device() is null then raise exception 'not_authenticated'; end if;
   if p_user <> me and not public.signal_are_contacts(me, p_user) then raise exception 'not_a_contact'; end if;
-  if exists (select 1 from public.blocked_users where blocker_id = p_user and blocked_id = me) then
+  -- Un bloqueo en cualquier dirección corta el acceso a las llaves.
+  if exists (
+    select 1 from public.blocked_users
+    where (blocker_id = p_user and blocked_id = me)
+       or (blocker_id = me and blocked_id = p_user)
+  ) then
     raise exception 'not_a_contact';
   end if;
   if not exists (select 1 from public.devices
