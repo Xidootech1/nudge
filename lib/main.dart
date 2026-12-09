@@ -8,6 +8,10 @@ import 'services/notification_service.dart';
 import 'services/push_service.dart';
 import 'services/tor_connection.dart';
 import 'screens/tor_boot_screen.dart';
+import 'screens/lock_screen.dart';
+import 'services/app_lock_service.dart';
+import 'services/two_factor_service.dart';
+import 'screens/two_factor_screen.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 Future<void> main() async {
@@ -41,6 +45,7 @@ Future<void> startNudge() async {
   );
 
   await NotificationService.instance.init();
+  await AppLockService.instance.init();
   runApp(const NudgeApp());
 }
 
@@ -66,9 +71,15 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
     super.dispose();
   }
 
- @override
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      AppLockService.instance.onPaused();
+    } else if (state == AppLifecycleState.resumed) {
+      AppLockService.instance.onResumed();
+    }
     if (Supabase.instance.client.auth.currentSession == null) return;
+    if (TwoFactorService.instance.needsCode) return;
     if (state == AppLifecycleState.resumed) {
       ChatService.instance.startListening();
     } else if (state == AppLifecycleState.paused) {
@@ -86,6 +97,8 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final hasSession = Supabase.instance.client.auth.currentSession != null;
+    // Sesión abierta con contraseña pero sin el código de 2FA todavía.
+    final needsCode = hasSession && TwoFactorService.instance.needsCode;
 
     return MaterialApp(
       title: 'Nudge',
@@ -93,9 +106,27 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
       themeMode: _themeMode,
       theme: NudgeTheme.light,
       darkTheme: NudgeTheme.dark,
-      home: hasSession
-          ? ContactsScreen(onToggleTheme: _toggleTheme)
-          : LoginScreen(onToggleTheme: _toggleTheme),
+      // El candado va encima de todo, también de los diálogos abiertos.
+      builder: (context, child) => ListenableBuilder(
+        listenable: AppLockService.instance,
+        builder: (context, _) => Stack(
+          children: [
+            ?child,
+            if (AppLockService.instance.isLocked)
+              Positioned.fill(
+                child: Overlay(initialEntries: [OverlayEntry(builder: (_) => const LockScreen())]),
+              ),
+          ],
+        ),
+      ),
+      home: needsCode
+          ? TwoFactorScreen(
+              onVerified: () => setState(() {}),
+              onSignOut: () => setState(() {}),
+            )
+          : hasSession
+              ? ContactsScreen(onToggleTheme: _toggleTheme)
+              : LoginScreen(onToggleTheme: _toggleTheme),
     );
   }
 }

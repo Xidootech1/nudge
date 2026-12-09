@@ -41,11 +41,15 @@ Deno.serve(async (req) => {
   if (req.method !== "POST" || !sameSecret(req.headers.get("x-push-secret"), WEBHOOK_SECRET)) {
     return new Response("forbidden", { status: 403 });
   }
-  const { recipient_id } = await req.json();
+  const { recipient_id, recipient_device } = await req.json();
   if (typeof recipient_id !== "string") return new Response("bad request", { status: 400 });
 
-  const { data: rows, error } = await supabase
-    .from("device_tokens").select("token").eq("user_id", recipient_id);
+  // Solo se despierta el dispositivo al que va el sobre (cada uno tiene el suyo).
+  let query = supabase.from("device_tokens").select("token").eq("user_id", recipient_id);
+  if (typeof recipient_device === "number") {
+    query = query.or(`device_id.eq.${recipient_device},device_id.is.null`);
+  }
+  const { data: rows, error } = await query;
   if (error) return new Response(error.message, { status: 500 });
   if (!rows?.length) return new Response("no tokens");
 

@@ -37,6 +37,23 @@ class LocalMessage {
   /// El dibujo aún se está descargando.
   final bool mediaPending;
 
+  /// Identificador común del mensaje en los dos teléfonos (para "borrar para
+  /// ambos"). Los mensajes de versiones anteriores no lo tienen.
+  final String? ref;
+
+  /// Segundos de vida tras verse (mensaje temporal) y cuándo se borra.
+  final int? expireSecs;
+  final String? expiresAt;
+
+  /// Foto temporal: segundos que se puede ver, una sola vez.
+  final int? viewSecs;
+
+  /// Foto con miniatura desenfocada en el chat.
+  final bool blur;
+
+  /// Quien la envió permite guardarla en el teléfono.
+  final bool canSave;
+
   const LocalMessage({
     required this.id,
     required this.peerId,
@@ -47,7 +64,15 @@ class LocalMessage {
     this.isRead = true,
     required this.createdAt,
     this.mediaPending = false,
+    this.ref,
+    this.expireSecs,
+    this.expiresAt,
+    this.viewSecs,
+    this.blur = false,
+    this.canSave = false,
   });
+
+  bool get isNotice => msgType == 'notice';
 
   factory LocalMessage.fromRow(Map<String, Object?> row) {
     return LocalMessage(
@@ -60,6 +85,12 @@ class LocalMessage {
       isRead: ((row['is_read'] as int?) ?? 1) == 1,
       createdAt: row['created_at'] as String,
       mediaPending: row['media_remote'] != null,
+      ref: row['ref'] as String?,
+      expireSecs: row['expire_secs'] as int?,
+      expiresAt: row['expires_at'] as String?,
+      viewSecs: row['view_secs'] as int?,
+      blur: ((row['blur'] as int?) ?? 0) == 1,
+      canSave: ((row['can_save'] as int?) ?? 0) == 1,
     );
   }
 }
@@ -87,7 +118,7 @@ class LocalDbService {
   LocalDbService._();
   static final LocalDbService instance = LocalDbService._();
 
-  static const schemaVersion = 4;
+  static const schemaVersion = 5;
   static const _legacyDbName = 'nudge_vault.db';
   static const _legacyPassKey = 'nudge_sqlcipher_master_key';
   static const _legacyOwnerKey = 'nudge_signal_owner_v1';
@@ -159,6 +190,9 @@ class LocalDbService {
       onOpen: (db) async {
         // Cada escritura queda en disco antes de continuar (requisito de Signal).
         await db.rawQuery('PRAGMA synchronous = FULL');
+        // Lo borrado (mensajes temporales, fotos vistas) se sobrescribe con
+        // ceros en vez de quedar en páginas libres del archivo.
+        await db.rawQuery('PRAGMA secure_delete = ON');
       },
       onCreate: (db, _) => createSchema(db),
       onUpgrade: upgradeSchema,
@@ -219,6 +253,25 @@ class LocalDbService {
     await _createMediaTable(db);
     await _createSignalTables(db);
     await db.execute('ALTER TABLE signal_identities ADD COLUMN pending_identity BLOB');
+    await _addEphemeralColumns(db);
+  }
+
+  /// Versión 5: mensajes temporales, fotos temporales y "borrar para ambos".
+  static Future<void> _addEphemeralColumns(Database db) async {
+    for (final col in const [
+      'ref TEXT',
+      'expire_secs INTEGER',
+      'expires_at TEXT',
+      'view_secs INTEGER',
+      'blur INTEGER NOT NULL DEFAULT 0',
+      'can_save INTEGER NOT NULL DEFAULT 0',
+    ]) {
+      await db.execute('ALTER TABLE messages ADD COLUMN $col');
+    }
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_ref ON messages (peer_id, ref)');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_expiry ON messages (expires_at)');
+    await db.execute(
+        'CREATE TABLE IF NOT EXISTS chat_settings (peer_id TEXT PRIMARY KEY, expire_secs INTEGER)');
   }
 
   static Future<void> upgradeSchema(Database db, int oldVersion, int newVersion) async {
@@ -242,6 +295,9 @@ class LocalDbService {
             where: 'id = ?', whereArgs: [row['id']]);
       }
       await batch.commit(noResult: true);
+    }
+    if (oldVersion < 5) {
+      await _addEphemeralColumns(db);
     }
   }
 
@@ -294,6 +350,12 @@ class LocalDbService {
     required String createdAt,
     Uint8List? media,
     PendingMedia? pendingMedia,
+    String? ref,
+    int? expireSecs,
+    String? expiresAt,
+    int? viewSecs,
+    bool blur = false,
+    bool canSave = false,
   }) async {
     final db = await database;
     await db.transaction((txn) async {
@@ -311,6 +373,12 @@ class LocalDbService {
           'media_remote': pendingMedia?.remotePath,
           'media_key': pendingMedia?.keyBase64,
           'media_nonce': pendingMedia?.nonceBase64,
+          'ref': ref,
+          'expire_secs': expireSecs,
+          'expires_at': expiresAt,
+          'view_secs': viewSecs,
+          'blur': blur ? 1 : 0,
+          'can_save': canSave ? 1 : 0,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -393,6 +461,101 @@ class LocalDbService {
               count: (r['cnt'] as int?) ?? 0,
             ))
         .toList();
+  }
+
+  // ───────────── Temporales y borrado ─────────────
+
+  /// Empieza la cuenta atrás de los mensajes temporales de un chat que aún
+  /// no se habían visto. Devuelve si cambió alguno.
+  Future<bool> startExpiry(String peerId) async {
+    final db = await database;
+    final rows = await db.query('messages',
+        columns: ['id', 'expire_secs'],
+        where: 'peer_id = ? AND expire_secs IS NOT NULL AND expires_at IS NULL',
+        whereArgs: [peerId]);
+    if (rows.isEmpty) return false;
+    final now = DateTime.now();
+    final batch = db.batch();
+    for (final r in rows) {
+      batch.update('messages',
+          {'expires_at': utcStamp(now.add(Duration(seconds: r['expire_secs'] as int)))},
+          where: 'id = ?', whereArgs: [r['id']]);
+    }
+    await batch.commit(noResult: true);
+    return true;
+  }
+
+  /// Borra los mensajes temporales vencidos. Devuelve cuántos.
+  Future<int> purgeExpired() async {
+    final db = await database;
+    final now = utcStamp(DateTime.now());
+    return db.transaction((txn) async {
+      await txn.execute(
+          'DELETE FROM media WHERE message_id IN (SELECT id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ?)',
+          [now]);
+      return txn.delete('messages', where: 'expires_at IS NOT NULL AND expires_at <= ?', whereArgs: [now]);
+    });
+  }
+
+  Future<void> deleteMessages(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final db = await database;
+    final marks = List.filled(ids.length, '?').join(',');
+    await db.transaction((txn) async {
+      await txn.delete('media', where: 'message_id IN ($marks)', whereArgs: ids);
+      await txn.delete('messages', where: 'id IN ($marks)', whereArgs: ids);
+    });
+  }
+
+  /// "Borrar para ambos" que llega del contacto: solo puede borrar mensajes
+  /// que él mismo envió en el chat con él. Devuelve cuántos se borraron.
+  Future<int> deleteFromPeer(String peerId, List<String> refs) => deleteByRefs(peerId, refs, mine: false);
+
+  /// Borra por identificador común en el chat con [peerId]: los míos
+  /// ([mine], orden de otro de mis dispositivos) o los del contacto.
+  Future<int> deleteByRefs(String peerId, List<String> refs, {required bool mine}) async {
+    if (refs.isEmpty) return 0;
+    final db = await database;
+    final marks = List.filled(refs.length, '?').join(',');
+    final rows = await db.query('messages',
+        columns: ['id'],
+        where: 'peer_id = ? AND is_mine = ? AND ref IN ($marks)',
+        whereArgs: [peerId, mine ? 1 : 0, ...refs]);
+    await deleteMessages([for (final r in rows) r['id'] as String]);
+    return rows.length;
+  }
+
+  /// Vacía la conversación con [peerId] en este teléfono.
+  Future<void> clearChat(String peerId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.execute(
+          'DELETE FROM media WHERE message_id IN (SELECT id FROM messages WHERE peer_id = ?)', [peerId]);
+      await txn.delete('messages', where: 'peer_id = ?', whereArgs: [peerId]);
+    });
+  }
+
+  /// La foto temporal ya se vio: se borra y queda solo un aviso.
+  Future<void> consumePhoto(String messageId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('media', where: 'message_id = ?', whereArgs: [messageId]);
+      await txn.update(
+          'messages', {'msg_type': 'notice', 'content': 'Foto temporal vista', 'view_secs': null},
+          where: 'id = ?', whereArgs: [messageId]);
+    });
+  }
+
+  /// Temporizador elegido para los mensajes que envías en un chat.
+  Future<int?> chatTimer(String peerId) async {
+    final rows = await (await database)
+        .query('chat_settings', columns: ['expire_secs'], where: 'peer_id = ?', whereArgs: [peerId]);
+    return rows.isEmpty ? null : rows.first['expire_secs'] as int?;
+  }
+
+  Future<void> setChatTimer(String peerId, int? seconds) async {
+    await (await database).insert('chat_settings', {'peer_id': peerId, 'expire_secs': seconds},
+        conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   /// Borra la bóveda de la cuenta actual (al eliminar la cuenta).
