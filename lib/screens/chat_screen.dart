@@ -12,6 +12,7 @@ import '../services/signal/signal_service.dart' show IdentityChangedException;
 import '../services/local_db_service.dart';
 import '../services/photo_service.dart';
 import 'camera_screen.dart';
+import '../services/app_lock_service.dart';
 
 class DrawingStroke {
   final List<Offset> points;
@@ -380,7 +381,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
 
   Future<Uint8List?> _pickFromGallery() async {
     try {
-      final files = await FilePicker.pickFiles(type: FileType.image);
+      final files = await AppLockService.instance.whileAway(() => FilePicker.pickFiles(type: FileType.image));
       if (files.isEmpty) return null;
       final picked = files.single;
       if (picked.path == null) return null;

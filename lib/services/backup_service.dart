@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 import 'local_db_service.dart';
+import 'app_lock_service.dart';
 
 /// Cómo se protege un respaldo.
 enum BackupProtection { recoveryKey, password }
@@ -199,11 +200,11 @@ class BackupService {
     final name = 'respaldo_nudge_${now.year}-${two(now.month)}-${two(now.day)}_${two(now.hour)}${two(now.minute)}.nudgebackup';
 
     if (destination == BackupDestination.file) {
-      final uri = await FilePicker.saveFile(
+      final uri = await AppLockService.instance.whileAway(() => FilePicker.saveFile(
         fileName: name,
         bytes: Uint8List.fromList(utf8.encode(envelope)),
         dialogTitle: 'Guardar respaldo de Nudge',
-      );
+      ));
       return uri == null ? BackupExportResult.cancelled : BackupExportResult.saved;
     }
 
@@ -211,9 +212,9 @@ class BackupService {
     final file = File(p.join(tempDir.path, name));
     await file.writeAsString(envelope);
     try {
-      final result = await SharePlus.instance.share(
+      final result = await AppLockService.instance.whileAway(() => SharePlus.instance.share(
         ShareParams(files: [XFile(file.path)], text: 'Copia de seguridad cifrada de Nudge'),
-      );
+      ));
       // Cerrar el menú sin elegir una app no guarda nada: hay que decirlo.
       return result.status == ShareResultStatus.dismissed
           ? BackupExportResult.cancelled
@@ -228,7 +229,7 @@ class BackupService {
 
   /// Devuelve cuántos mensajes se restauraron, o -1 si se canceló.
   Future<int> importEncryptedBackup(String secret) async {
-    final result = await FilePicker.pickFiles(type: FileType.any);
+    final result = await AppLockService.instance.whileAway(() => FilePicker.pickFiles(type: FileType.any));
     if (result.isEmpty || result.single.path == null) {
       return -1;
     }

@@ -2,6 +2,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:vibration/vibration.dart';
 
+import 'app_lock_service.dart';
+
 class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
@@ -51,10 +53,13 @@ class NotificationService {
       enableVibration: true,
     );
 
+    // Con "ocultar contenido" la notificación no dice quién ni qué.
+    final hide = (await AppLockService.readSettings()).hidePreviews;
+
     await _plugin.show(
       id: DateTime.now().millisecondsSinceEpoch.remainder(100000),
-      title: isNudge ? '⚡ ¡Nudge de $senderName!' : senderName,
-      body: body,
+      title: hide ? 'Nudge' : (isNudge ? '⚡ ¡Nudge de $senderName!' : senderName),
+      body: hide ? (isNudge ? 'Recibiste un zumbido' : 'Mensaje nuevo') : body,
       notificationDetails: const NotificationDetails(android: androidDetails),
     );
 

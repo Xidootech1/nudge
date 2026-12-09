@@ -10,6 +10,7 @@ import '../services/tor_connection.dart';
 import 'chat_screen.dart';
 import 'connection_screen.dart';
 import 'login_screen.dart';
+import 'security_screen.dart';
 
 class ContactsScreen extends StatefulWidget {
   final VoidCallback onToggleTheme;
@@ -353,6 +354,15 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 onTap: () {
                   Navigator.pop(ctx);
                   widget.onToggleTheme();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.lock_outline_rounded),
+                title: const Text('Seguridad'),
+                subtitle: const Text('Capturas de pantalla, PIN y huella'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  SecurityScreen.open(context);
                 },
               ),
               ListTile(
