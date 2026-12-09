@@ -339,7 +339,8 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
             ),
             ListTile(
               leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Elegir de la galería'),
+              title: const Text('Elegir una foto'),
+              subtitle: const Text('Con el selector del sistema'),
               onTap: () => Navigator.pop(ctx, 'gallery'),
             ),
           ],
@@ -380,9 +381,10 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
 
   Future<Uint8List?> _pickFromGallery() async {
     try {
+      // Selector del sistema (una sola foto por defecto): no pide permiso de galería.
       final files = await FilePicker.pickFiles(type: FileType.image);
-      if (files.isEmpty) return null;
-      final picked = files.single;
+      if (files.length != 1) return null;
+      final picked = files.first;
       if (picked.path == null) return null;
       return await File(picked.path!).readAsBytes();
     } finally {
