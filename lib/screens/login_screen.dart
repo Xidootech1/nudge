@@ -6,6 +6,7 @@ import '../services/local_db_service.dart';
 import '../services/tor_connection.dart';
 import 'connection_screen.dart';
 import 'contacts_screen.dart';
+import 'reset_password_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   final VoidCallback onToggleTheme;
@@ -112,6 +113,18 @@ class _LoginScreenState extends State<LoginScreen> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  Future<void> _forgotPassword() async {
+    final result = await Navigator.of(context).push<(String, String)>(
+      MaterialPageRoute(builder: (_) => ResetPasswordScreen(email: _emailCtrl.text.trim())),
+    );
+    if (result == null || !mounted) return;
+    // La contraseña ya cambió: se entra como siempre, con los mismos pasos.
+    _emailCtrl.text = result.$1;
+    _passCtrl.text = result.$2;
+    setState(() => _isSignUp = false);
+    await _submit();
   }
 
   void _showMsg(String text) {
@@ -254,6 +267,14 @@ class _LoginScreenState extends State<LoginScreen> {
                 obscureText: true,
                 decoration: const InputDecoration(labelText: 'Contraseña'),
               ),
+              if (!_isSignUp)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: _loading ? null : _forgotPassword,
+                    child: const Text('¿Olvidaste tu contraseña?'),
+                  ),
+                ),
               const SizedBox(height: 22),
 
               FilledButton(

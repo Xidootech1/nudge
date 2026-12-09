@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +14,21 @@ import 'local_db_service.dart';
 
 /// Cómo se protege un respaldo.
 enum BackupProtection { recoveryKey, password }
+
+/// Dónde se deja el respaldo: un archivo en una carpeta que elige la persona
+/// (sobrevive a desinstalar la app) o en otra app (Drive, correo…).
+enum BackupDestination { file, share }
+
+/// El respaldo es de otra cuenta de Nudge: no se mezcla con esta.
+class WrongAccountBackupException implements Exception {
+  const WrongAccountBackupException();
+  @override
+  String toString() =>
+      'Este respaldo es de otra cuenta de Nudge. Inicia sesión con esa cuenta para restaurarlo.';
+}
+
+/// Qué pasó con el respaldo. [cancelled]: no quedó guardado en ningún lado.
+enum BackupExportResult { saved, cancelled }
 
 /// Respaldos cifrados `.nudgebackup`.
 ///
@@ -115,9 +132,22 @@ class BackupService {
 
   /// [secret] es la clave de recuperación (de [generateRecoveryKey]) o una
   /// contraseña de al menos 12 caracteres.
-  Future<void> exportEncryptedBackup({
+  Future<BackupExportResult> exportEncryptedBackup({
     required BackupProtection protection,
     required String secret,
+    required BackupDestination destination,
+  }) async {
+    final envelope = await buildEnvelope(protection: protection, secret: secret);
+    return _deliver(envelope, destination);
+  }
+
+  /// El respaldo cifrado, como texto. Separado de [exportEncryptedBackup]
+  /// para poder probarlo.
+  @visibleForTesting
+  Future<String> buildEnvelope({
+    required BackupProtection protection,
+    required String secret,
+    @visibleForTesting bool includeOwner = true, // falso = como las versiones anteriores
   }) async {
     final random = Random.secure();
     final salt = List<int>.generate(16, (_) => random.nextInt(256));
@@ -143,6 +173,8 @@ class BackupService {
     final media = await db.query('media');
     final payload = jsonEncode({
       'app': 'nudge',
+      // De quién es: restaurarlo en otra cuenta mezclaría conversaciones ajenas.
+      if (includeOwner) 'owner': LocalDbService.instance.currentUserId,
       'exported_at': DateTime.now().toUtc().toIso8601String(),
       'messages': rows,
       'media': [
@@ -152,23 +184,40 @@ class BackupService {
     });
 
     final secretBox = await _cipher.encrypt(utf8.encode(payload), secretKey: secretKey);
-    final envelope = jsonEncode({
+    return jsonEncode({
       'version': 2,
       'kdf': kdf,
       'salt': base64Encode(salt),
       'nonce': base64Encode(secretBox.nonce),
       'ciphertext': base64Encode([...secretBox.cipherText, ...secretBox.mac.bytes]),
     });
+  }
+
+  Future<BackupExportResult> _deliver(String envelope, BackupDestination destination) async {
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final name = 'respaldo_nudge_${now.year}-${two(now.month)}-${two(now.day)}_${two(now.hour)}${two(now.minute)}.nudgebackup';
+
+    if (destination == BackupDestination.file) {
+      final uri = await FilePicker.saveFile(
+        fileName: name,
+        bytes: Uint8List.fromList(utf8.encode(envelope)),
+        dialogTitle: 'Guardar respaldo de Nudge',
+      );
+      return uri == null ? BackupExportResult.cancelled : BackupExportResult.saved;
+    }
 
     final tempDir = await getTemporaryDirectory();
-    final stamp = DateTime.now().millisecondsSinceEpoch;
-    final file = File(p.join(tempDir.path, 'respaldo_$stamp.nudgebackup'));
+    final file = File(p.join(tempDir.path, name));
     await file.writeAsString(envelope);
-
     try {
-      await SharePlus.instance.share(
+      final result = await SharePlus.instance.share(
         ShareParams(files: [XFile(file.path)], text: 'Copia de seguridad cifrada de Nudge'),
       );
+      // Cerrar el menú sin elegir una app no guarda nada: hay que decirlo.
+      return result.status == ShareResultStatus.dismissed
+          ? BackupExportResult.cancelled
+          : BackupExportResult.saved;
     } finally {
       // No dejar copias sueltas en la carpeta temporal.
       if (await file.exists()) await file.delete();
@@ -189,7 +238,13 @@ class BackupService {
       throw Exception('Selecciona un archivo válido con extensión .nudgebackup');
     }
 
-    final envelope = jsonDecode(await File(filePath).readAsString()) as Map<String, dynamic>;
+    return restoreEnvelope(await File(filePath).readAsString(), secret);
+  }
+
+  /// Descifra y restaura un respaldo. Solo en la cuenta que lo creó.
+  @visibleForTesting
+  Future<int> restoreEnvelope(String envelopeText, String secret) async {
+    final envelope = jsonDecode(envelopeText) as Map<String, dynamic>;
     final version = (envelope['version'] as int?) ?? 1;
     final salt = base64Decode(envelope['salt'] as String);
     final nonce = base64Decode(envelope['nonce'] as String);
@@ -216,12 +271,28 @@ class BackupService {
     final clearBytes = await _cipher.decrypt(secretBox, secretKey: secretKey);
     final data = jsonDecode(utf8.decode(clearBytes)) as Map<String, dynamic>;
 
-    final db = await LocalDbService.instance.database;
     final messages = data['messages'] as List<dynamic>;
     final media = (data['media'] as List<dynamic>?) ?? const [];
+    final me = LocalDbService.instance.currentUserId;
+    // Respaldos sin 'owner' (anteriores): el dueño es quien envió los mensajes
+    // propios. Si salió de una bóveda ya mezclada puede haber varios: vale si
+    // esta cuenta es uno de ellos, y entonces se omiten los ajenos.
+    final owner = data['owner'] as String?;
+    final senders = {
+      for (final m in messages.cast<Map<String, dynamic>>())
+        if (m['is_mine'] == 1) m['sender_id'] as String?,
+    };
+    if (owner != null ? owner != me : senders.isNotEmpty && !senders.contains(me)) {
+      throw const WrongAccountBackupException();
+    }
+    bool foreign(Map<String, dynamic> m) =>
+        (m['is_mine'] == 1 && m['sender_id'] != me) || m['peer_id'] == me;
+
+    final db = await LocalDbService.instance.database;
     await db.transaction((txn) async {
       for (final item in messages) {
         final row = item as Map<String, dynamic>;
+        if (foreign(row)) continue;
         await txn.insert(
           'messages',
           {
@@ -251,6 +322,6 @@ class BackupService {
       }
     });
 
-    return messages.length;
+    return messages.cast<Map<String, dynamic>>().where((m) => !foreign(m)).length;
   }
 }

@@ -107,6 +107,9 @@ class LocalDbService {
     return id;
   }
 
+  /// La cuenta dueña de la bóveda abierta.
+  String get currentUserId => _uid;
+
   static String _dbName(String uid) => 'nudge_vault_$uid.db';
   static String _passKey(String uid) => 'nudge_sqlcipher_master_key_$uid';
 
@@ -161,7 +164,25 @@ class LocalDbService {
       onUpgrade: upgradeSchema,
     );
     await _importDrawingFiles(db);
+    await purgeForeignMessages(db, uid);
     return db;
+  }
+
+  /// Antes se podía restaurar el respaldo de otra cuenta y sus mensajes
+  /// quedaban mezclados aquí. Se borra solo lo que seguro es ajeno: mensajes
+  /// "propios" que no envió esta cuenta, y conversaciones "con uno mismo"
+  /// (las del otro respaldo con esta cuenta). Los mensajes recibidos de un
+  /// contacto no se tocan: podrían ser legítimos. Devuelve cuántos se borraron.
+  @visibleForTesting
+  static Future<int> purgeForeignMessages(Database db, String uid) {
+    return db.transaction((txn) async {
+      final removed = await txn.delete('messages',
+          where: '(is_mine = 1 AND sender_id != ?) OR peer_id = ?', whereArgs: [uid, uid]);
+      if (removed > 0) {
+        await txn.execute('DELETE FROM media WHERE message_id NOT IN (SELECT id FROM messages)');
+      }
+      return removed;
+    });
   }
 
   /// La bóveda única de versiones anteriores pasa a la cuenta que la creó.
