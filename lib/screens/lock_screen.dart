@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/theme.dart';
 import '../services/app_lock_service.dart';
+import '../services/device_service.dart';
 import '../services/two_factor_service.dart';
 
 /// Pantalla de candado. Se dibuja encima de toda la app (ver NudgeApp.builder)
@@ -96,6 +97,10 @@ class _LockScreenState extends State<LockScreen> {
           return;
         }
       }
+      // Iniciar sesión otra vez crea una sesión nueva: se une a este dispositivo.
+      try {
+        await DeviceService.instance.ensureRegistered();
+      } catch (_) {}
       await _lock.resetAfterAccountCheck();
     } catch (_) {
       if (mounted) {

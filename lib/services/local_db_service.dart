@@ -509,14 +509,18 @@ class LocalDbService {
 
   /// "Borrar para ambos" que llega del contacto: solo puede borrar mensajes
   /// que él mismo envió en el chat con él. Devuelve cuántos se borraron.
-  Future<int> deleteFromPeer(String peerId, List<String> refs) async {
+  Future<int> deleteFromPeer(String peerId, List<String> refs) => deleteByRefs(peerId, refs, mine: false);
+
+  /// Borra por identificador común en el chat con [peerId]: los míos
+  /// ([mine], orden de otro de mis dispositivos) o los del contacto.
+  Future<int> deleteByRefs(String peerId, List<String> refs, {required bool mine}) async {
     if (refs.isEmpty) return 0;
     final db = await database;
     final marks = List.filled(refs.length, '?').join(',');
     final rows = await db.query('messages',
         columns: ['id'],
-        where: 'peer_id = ? AND is_mine = 0 AND ref IN ($marks)',
-        whereArgs: [peerId, ...refs]);
+        where: 'peer_id = ? AND is_mine = ? AND ref IN ($marks)',
+        whereArgs: [peerId, mine ? 1 : 0, ...refs]);
     await deleteMessages([for (final r in rows) r['id'] as String]);
     return rows.length;
   }

@@ -1,7 +1,8 @@
 // Nudge · Edge Function "delete-account": la persona borra su propia cuenta.
 //
 // Con verificación en dos pasos activa, exige una sesión con el código (aal2):
-// la contraseña robada sola no basta para borrar la cuenta.
+// la contraseña robada sola no basta para borrar la cuenta. Y un dispositivo
+// agregado hace menos de 24 h tampoco puede.
 // Desplegar con verificación de JWT activada (la normal):
 //   supabase functions deploy delete-account
 
@@ -26,8 +27,18 @@ Deno.serve(async (req) => {
   const { data: { user }, error } = await admin.auth.getUser(jwt);
   if (error || !user) return reply(401, "not_authenticated");
 
+  const claims = jwtClaims(jwt);
   const verified = (user.factors ?? []).some((f) => f.status === "verified");
-  if (verified && jwtClaims(jwt).aal !== "aal2") return reply(403, "mfa_required");
+  if (verified && claims.aal !== "aal2") return reply(403, "mfa_required");
+
+  // Un dispositivo recién agregado espera 24 h antes de poder borrar la cuenta.
+  const { data: device } = await admin.from("devices")
+    .select("trusted_at, removed_at")
+    .eq("user_id", user.id)
+    .eq("session_id", String(claims.session_id ?? ""))
+    .maybeSingle();
+  if (!device || device.removed_at) return reply(403, "device_not_registered");
+  if (new Date(device.trusted_at).getTime() > Date.now()) return reply(403, "device_not_trusted_yet");
 
   try {
     await purgeAccount(admin, user.id);

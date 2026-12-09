@@ -176,49 +176,70 @@ class SignalStore
     return stored == null || _sameBytes(stored.serialize(), identityKey.serialize());
   }
 
-  /// Registra que un contacto presentó [newIdentity], distinta a la guardada.
-  /// No se confía en ella hasta que el usuario la acepte.
-  Future<void> markIdentityChanged(String peerId, Uint8List newIdentity) async {
+  /// Registra que un dispositivo de [userId] presentó [newIdentity], distinta
+  /// a la guardada. No se confía en ella hasta que el usuario la acepte.
+  Future<void> markIdentityChanged(String userId, int deviceId, Uint8List newIdentity) async {
     await (await _db).update(
       'signal_identities',
       {'pending': 1, 'pending_identity': newIdentity},
       where: 'address = ?',
-      whereArgs: ['$peerId.1'],
+      whereArgs: ['$userId.$deviceId'],
     );
   }
 
-  /// La llave nueva que espera aceptación, para mostrar su número de seguridad.
-  Future<PublicKey?> pendingIdentity(String peerId) async {
+  /// Llaves guardadas de los dispositivos de [userId] (las aceptadas).
+  Future<Map<int, Uint8List>> knownIdentities(String userId) async {
     final rows = await (await _db).query('signal_identities',
-        columns: ['pending_identity'],
-        where: 'address = ? AND pending = 1',
-        whereArgs: ['$peerId.1']);
-    final raw = rows.isEmpty ? null : rows.first['pending_identity'] as Uint8List?;
-    return raw == null ? null : PublicKey.deserialize(bytes: raw);
+        columns: ['address', 'identity'], where: 'address LIKE ?', whereArgs: ['$userId.%']);
+    return {
+      for (final r in rows)
+        int.parse((r['address'] as String).split('.').last): r['identity'] as Uint8List,
+    };
   }
 
-  Future<bool> hasIdentityChange(String peerId) async {
+  /// Llaves nuevas que esperan aceptación, por dispositivo.
+  Future<Map<int, Uint8List>> pendingIdentities(String userId) async {
     final rows = await (await _db).query('signal_identities',
-        columns: ['pending'], where: 'address = ? AND pending = 1', whereArgs: ['$peerId.1']);
+        columns: ['address', 'pending_identity'],
+        where: 'address LIKE ? AND pending = 1 AND pending_identity IS NOT NULL',
+        whereArgs: ['$userId.%']);
+    return {
+      for (final r in rows)
+        int.parse((r['address'] as String).split('.').last): r['pending_identity'] as Uint8List,
+    };
+  }
+
+  /// Si algún dispositivo de [userId] cambió de llave y espera aceptación.
+  Future<bool> hasIdentityChange(String userId, {int? deviceId}) async {
+    final rows = await (await _db).query('signal_identities',
+        columns: ['pending'],
+        where: 'address LIKE ? AND pending = 1',
+        whereArgs: [deviceId == null ? '$userId.%' : '$userId.$deviceId']);
     return rows.isNotEmpty;
   }
 
-  /// El usuario aceptó la llave nueva del contacto: se confía exactamente en
-  /// esa (la que vio en el número de seguridad), y se olvida la sesión anterior.
-  Future<void> acceptIdentityChange(String peerId) async {
+  /// El usuario aceptó las llaves nuevas: se confía exactamente en esas (las
+  /// que vio en el número de seguridad) y se olvidan las sesiones anteriores
+  /// de esos dispositivos.
+  Future<void> acceptIdentityChange(String userId) async {
     final db = await _db;
     await db.transaction((txn) async {
       final rows = await txn.query('signal_identities',
-          columns: ['pending_identity'], where: 'address = ?', whereArgs: ['$peerId.1']);
-      final pending = rows.isEmpty ? null : rows.first['pending_identity'] as Uint8List?;
-      if (pending == null) {
-        await txn.delete('signal_identities', where: 'address = ?', whereArgs: ['$peerId.1']);
-      } else {
-        await txn.update('signal_identities',
-            {'identity': pending, 'pending': null, 'pending_identity': null},
-            where: 'address = ?', whereArgs: ['$peerId.1']);
+          columns: ['address', 'pending_identity'],
+          where: 'address LIKE ? AND pending = 1',
+          whereArgs: ['$userId.%']);
+      for (final r in rows) {
+        final address = r['address'] as String;
+        final pending = r['pending_identity'] as Uint8List?;
+        if (pending == null) {
+          await txn.delete('signal_identities', where: 'address = ?', whereArgs: [address]);
+        } else {
+          await txn.update('signal_identities',
+              {'identity': pending, 'pending': null, 'pending_identity': null},
+              where: 'address = ?', whereArgs: [address]);
+        }
+        await txn.delete('signal_sessions', where: 'address = ?', whereArgs: [address]);
       }
-      await txn.delete('signal_sessions', where: 'address LIKE ?', whereArgs: ['$peerId.%']);
     });
   }
 

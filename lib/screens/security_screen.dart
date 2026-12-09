@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../services/chat_service.dart';
+import '../services/device_service.dart';
+import 'devices_screen.dart';
 import '../services/two_factor_service.dart';
 
 /// Ajustes de seguridad de este dispositivo: capturas y candado.
@@ -185,7 +187,22 @@ class _SecurityScreenState extends State<SecurityScreen> {
     if (mounted) setState(() {});
   }
 
+  /// Los cambios de seguridad esperan 24 h en un dispositivo nuevo.
+  bool _trustedOrWarn() {
+    try {
+      DeviceService.instance.requireTrusted();
+      return true;
+    } on DeviceNotTrustedException catch (e) {
+      final l = e.until.toLocal();
+      String two(int n) => n.toString().padLeft(2, '0');
+      _snack('Este dispositivo es nuevo: podrás hacer este cambio desde el '
+          '${two(l.day)}/${two(l.month)} a las ${two(l.hour)}:${two(l.minute)}.');
+      return false;
+    }
+  }
+
   Future<void> _enableTwoFactor() async {
+    if (!_trustedOrWarn()) return;
     final _Enrollment enroll;
     try {
       final r = await TwoFactorService.instance.startEnroll();
@@ -274,6 +291,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _disableTwoFactor() async {
+    if (!_trustedOrWarn()) return;
     final codeCtrl = TextEditingController();
     final code = await showDialog<String>(
       context: context,
@@ -309,6 +327,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _setInactivity(int months) async {
+    if (!_trustedOrWarn()) return;
     try {
       await ChatService.instance.setInactivityMonths(months);
       if (mounted) setState(() => _inactivityMonths = months);
@@ -392,6 +411,13 @@ class _SecurityScreenState extends State<SecurityScreen> {
           ],
           const Divider(),
           const _Header('Cuenta'),
+          ListTile(
+            leading: const Icon(Icons.devices_outlined),
+            title: const Text('Dispositivos'),
+            subtitle: const Text('Dónde está abierta tu cuenta. Cierra las sesiones que no reconozcas.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => DevicesScreen.open(context),
+          ),
           SwitchListTile(
             secondary: const Icon(Icons.verified_user_outlined),
             title: const Text('Verificación en dos pasos'),

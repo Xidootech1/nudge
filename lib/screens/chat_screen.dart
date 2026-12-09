@@ -251,7 +251,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
         _scrollToBottom();
       }
 
-      if (msg.msgType == 'nudge' || msg.msgType == 'super_nudge') {
+      if (!msg.isMine && (msg.msgType == 'nudge' || msg.msgType == 'super_nudge')) {
         _triggerPhysicalNudge();
       }
     });

@@ -68,6 +68,24 @@ class NotificationService {
     }
   }
 
+  /// Aviso de seguridad (p. ej. inicio de sesión en un dispositivo nuevo).
+  Future<void> showSecurityAlert(String title, String body) async {
+    await init(requestPermission: false);
+    const androidDetails = AndroidNotificationDetails(
+      'nudge_security_channel',
+      'Seguridad de la cuenta',
+      channelDescription: 'Inicios de sesión en dispositivos nuevos',
+      importance: Importance.max,
+      priority: Priority.high,
+    );
+    await _plugin.show(
+      id: 1,
+      title: title,
+      body: body,
+      notificationDetails: const NotificationDetails(android: androidDetails),
+    );
+  }
+
   /// Aviso genérico cuando un mensaje llegó pero no se pudo descifrar en
   /// segundo plano. Se procesa al abrir la app.
   Future<void> showGenericWake() async {
