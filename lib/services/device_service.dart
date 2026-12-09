@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:libsignal/libsignal.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'signal/signal_store.dart';
@@ -138,6 +139,9 @@ class DeviceService {
   Future<int> _register(String uid) async {
     // La llave Signal que este teléfono ya tenía de la versión de un solo
     // dispositivo: así conserva el número 1 y sus contactos no ven cambios.
+    // Se llama antes que SignalService (al abrir la app o tras el login), y
+    // leer la llave necesita la librería cargada. No hace nada si ya lo está.
+    await LibSignal.init();
     final store = SignalStore.instance;
     final legacyIdentityKey = await store.hasLocalIdentity()
         ? base64Encode((await store.getIdentityKeyPair()).publicKey)
