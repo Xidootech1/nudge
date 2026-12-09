@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/app_lock_service.dart';
+import '../services/chat_service.dart';
 
 /// Ajustes de seguridad de este dispositivo: capturas y candado.
 class SecurityScreen extends StatefulWidget {
@@ -17,6 +18,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
   final _lock = AppLockService.instance;
   bool? _blockShots;
   bool _bioAvailable = false;
+  int? _inactivityMonths;
 
   static const _lockAfterOptions = {
     0: 'Al salir de la app',
@@ -34,10 +36,12 @@ class _SecurityScreenState extends State<SecurityScreen> {
   Future<void> _load() async {
     final shots = await _lock.screenshotsBlocked();
     final bio = await _lock.biometricsAvailable();
+    final months = await ChatService.instance.touchActivity();
     if (mounted) {
       setState(() {
         _blockShots = shots;
         _bioAvailable = bio;
+        _inactivityMonths = months;
       });
     }
   }
@@ -169,6 +173,15 @@ class _SecurityScreenState extends State<SecurityScreen> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _setInactivity(int months) async {
+    try {
+      await ChatService.instance.setInactivityMonths(months);
+      if (mounted) setState(() => _inactivityMonths = months);
+    } catch (_) {
+      if (mounted) _snack('No se pudo guardar. Revisa tu conexión.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = _lock.settings;
@@ -242,6 +255,25 @@ class _SecurityScreenState extends State<SecurityScreen> {
               onTap: _disableLock,
             ),
           ],
+          const Divider(),
+          const _Header('Cuenta'),
+          ListTile(
+            leading: const Icon(Icons.auto_delete_outlined),
+            title: const Text('Borrar mi cuenta si no la uso en'),
+            subtitle: Text(_inactivityMonths == null
+                ? 'No disponible ahora mismo.'
+                : 'Se borran tu perfil, contactos y llaves. Cada vez que abres Nudge el plazo vuelve a empezar.'),
+            trailing: DropdownButton<int>(
+              value: _inactivityMonths,
+              underline: const SizedBox(),
+              items: const [
+                DropdownMenuItem(value: 1, child: Text('1 mes')),
+                DropdownMenuItem(value: 3, child: Text('3 meses')),
+                DropdownMenuItem(value: 6, child: Text('6 meses')),
+              ],
+              onChanged: _inactivityMonths == null ? null : (v) => v == null ? null : _setInactivity(v),
+            ),
+          ),
         ],
       ),
     );

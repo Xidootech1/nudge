@@ -148,6 +148,7 @@ class ChatService {
     }
 
     await syncPendingMessages();
+    unawaited(touchActivity());
 
     final myId = currentUserId;
     _inboxChannel = _supabase
@@ -397,6 +398,36 @@ class ChatService {
         return; // Orden desconocida (de una versión más nueva): se ignora.
     }
     _chatChangedController.add(senderId);
+  }
+
+  // ───────────── Borrado por inactividad ─────────────
+
+  int? _inactivityMonths;
+  String? _touchedFor;
+
+  /// Plazo elegido (1, 3 o 6 meses), o null si aún no se sabe.
+  int? get inactivityMonths => _inactivityMonths;
+
+  /// Marca la cuenta como usada hoy (una vez por sesión de la app). Solo se
+  /// llama con la app abierta: un aviso push no cuenta como uso.
+  Future<int?> touchActivity() async {
+    final uid = _supabase.auth.currentUser?.id;
+    if (uid == null) return null;
+    if (_touchedFor == uid && _inactivityMonths != null) return _inactivityMonths;
+    try {
+      final months = await _supabase.rpc('touch_activity');
+      _inactivityMonths = (months as num?)?.toInt();
+      _touchedFor = uid;
+    } catch (e) {
+      // Sin la migración 20261210 en Supabase todavía: no pasa nada.
+      debugPrint('No se pudo registrar la actividad: $e');
+    }
+    return _inactivityMonths;
+  }
+
+  Future<void> setInactivityMonths(int months) async {
+    await _supabase.rpc('set_inactivity_months', params: {'p_months': months});
+    _inactivityMonths = months;
   }
 
   // ───────────── Borrar y temporales ─────────────
