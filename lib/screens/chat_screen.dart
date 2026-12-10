@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:vibration/vibration.dart';
+import '../core/chat_style.dart';
 import '../core/theme.dart';
 import '../services/chat_service.dart';
 import '../services/signal/signal_service.dart' show IdentityChangedException;
@@ -572,7 +573,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final style = ChatStyle.of(context);
     final peer = widget.peer;
 
     return AnimatedBuilder(
@@ -583,6 +584,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
         return Transform.translate(offset: Offset(dx, 0), child: child);
       },
       child: Scaffold(
+        backgroundColor: style.background,
         appBar: AppBar(
           titleSpacing: 0,
           title: Row(
@@ -672,7 +674,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                         textAlign: TextAlign.center,
                         style: TextStyle(fontFamily: NudgeTheme.mono, 
                           fontSize: 12,
-                          color: const Color(0xFF8A8D96),
+                          color: style.meta,
                         ),
                       ),
                     )
@@ -685,19 +687,21 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                         return GestureDetector(
                           key: ValueKey(msg.id),
                           onLongPress: msg.isNotice ? null : () => _onMessageLongPress(msg),
-                          child: _buildMessageItem(msg, isDark),
+                          child: _buildMessageItem(msg, style),
                         );
                       },
                     ),
             ),
-            _buildComposer(isDark),
+            _buildComposer(),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildMessageItem(LocalMessage msg, bool isDark) {
+  Widget _buildMessageItem(LocalMessage msg, ChatStyle style) {
+    // Avisos del sistema, Nudge y fotos siempre con el estilo base de la app.
+    final base = ChatStyle.of(context);
     // 0. Aviso del sistema (p. ej. "Foto temporal vista")
     if (msg.isNotice) {
       return Padding(
@@ -705,7 +709,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
         child: Center(
           child: Text(
             '${msg.content} · ${_formatTime(msg.createdAt)}',
-            style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 11, color: const Color(0xFF8A8D96)),
+            style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 11, color: base.meta),
           ),
         ),
       );
@@ -719,9 +723,9 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             decoration: BoxDecoration(
-              color: NudgeTheme.accent.withValues(alpha: 0.14),
+              color: base.nudgePill,
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: NudgeTheme.accent.withValues(alpha: 0.4)),
+              border: Border.all(color: base.nudgePillBorder),
             ),
             child: Text(
               msg.isMine
@@ -730,7 +734,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
               style: TextStyle(fontFamily: NudgeTheme.mono, 
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
-                color: NudgeTheme.accent,
+                color: base.nudgePillText,
               ),
             ),
           ),
@@ -758,7 +762,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
               const SizedBox(height: 2),
               Text(
                 _timeLabel(msg),
-                style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 10, color: const Color(0xFF8A8D96)),
+                style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 10, color: base.meta),
               ),
             ],
           ),
@@ -767,12 +771,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     }
 
     // 3. Burbuja de texto táctil (derecha enviada / izquierda recibida)
-    final bubbleColor = msg.isMine
-        ? (isDark ? const Color(0xFF1F242D) : const Color(0xFF121214))
-        : (isDark ? const Color(0xFF16181D) : Colors.white);
-    final textColor = msg.isMine
-        ? Colors.white
-        : (isDark ? const Color(0xFFF4F4F4) : const Color(0xFF121214));
+    final mine = msg.isMine;
 
     return Align(
       alignment: align,
@@ -783,32 +782,23 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
         ),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: bubbleColor,
-          borderRadius: BorderRadius.only(
-            topLeft: const Radius.circular(16),
-            topRight: const Radius.circular(16),
-            bottomLeft: Radius.circular(msg.isMine ? 16 : 4),
-            bottomRight: Radius.circular(msg.isMine ? 4 : 16),
-          ),
-          border: Border.all(
-            color: msg.isMine
-                ? NudgeTheme.accent.withValues(alpha: 0.35)
-                : (isDark ? const Color(0xFF26262A) : const Color(0xFFE2E2E6)),
-          ),
+          color: mine ? style.bubbleMine : style.bubblePeer,
+          borderRadius: style.bubbleBorderRadius(mine: mine),
+          border: Border.all(color: mine ? style.bubbleMineBorder : style.bubblePeerBorder),
         ),
         child: Column(
           crossAxisAlignment: crossAlign,
           children: [
             Text(
               msg.content,
-              style: TextStyle(color: textColor, fontSize: 14.5, height: 1.35),
+              style: TextStyle(color: mine ? style.bubbleMineText : style.bubblePeerText, fontSize: 14.5, height: 1.35),
             ),
             const SizedBox(height: 4),
             Text(
               _timeLabel(msg),
               style: TextStyle(fontFamily: NudgeTheme.mono, 
                 fontSize: 10,
-                color: msg.isMine ? Colors.white60 : const Color(0xFF8A8D96),
+                color: mine ? style.bubbleMineMeta : style.meta,
               ),
             ),
           ],
@@ -817,17 +807,15 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     );
   }
 
-  Widget _buildComposer(bool isDark) {
+  Widget _buildComposer() {
+    // El compositor no es cosmético: siempre con el estilo base.
+    final base = ChatStyle.of(context);
     return SafeArea(
       child: Container(
         padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF0C0D10) : const Color(0xFFF4F3EF),
-          border: Border(
-            top: BorderSide(
-              color: isDark ? const Color(0xFF26262A) : const Color(0xFFE2E2E6),
-            ),
-          ),
+          color: base.composer,
+          border: Border(top: BorderSide(color: base.composerBorder)),
         ),
         child: Row(
           children: [
@@ -952,12 +940,12 @@ class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final style = ChatStyle.of(context);
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.68,
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF16181D) : const Color(0xFFF4F3EF),
+        color: style.drawingSheet,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
       ),
       child: SafeArea(
@@ -1040,11 +1028,9 @@ class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
               child: Container(
                 margin: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF0C0D10) : Colors.white,
+                  color: style.drawingCanvas,
                   borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: isDark ? const Color(0xFF26262A) : const Color(0xFFE2E2E6),
-                  ),
+                  border: Border.all(color: style.drawingCanvasBorder),
                 ),
                 child: LayoutBuilder(
                   builder: (context, constraints) {
