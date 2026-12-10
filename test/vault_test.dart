@@ -151,10 +151,10 @@ void main() {
     // …y guardar como pendiente exactamente la llave que vino en el mensaje.
     final presented = PreKeySignalMessage.deserialize(data: second.ciphertext).identityKey();
     expect(presented, beto2.publicKey);
-    await store.markIdentityChanged('beto', Uint8List.fromList(presented));
+    await store.markIdentityChanged('beto', 1, Uint8List.fromList(presented));
     expect(await store.hasIdentityChange('beto'), isTrue);
     expect((await store.getIdentity(betoAddr))!.serialize(), beto1.publicKey);
-    expect((await store.pendingIdentity('beto'))!.serialize(), beto2.publicKey);
+    expect((await store.pendingIdentities('beto'))[1], beto2.publicKey);
 
     // Al aceptar se confía en esa llave y el mensaje que esperaba ya se abre.
     await store.acceptIdentityChange('beto');

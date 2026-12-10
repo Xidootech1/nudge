@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 import 'local_db_service.dart';
+import 'app_lock_service.dart';
 
 /// Cómo se protege un respaldo.
 enum BackupProtection { recoveryKey, password }
@@ -168,9 +169,13 @@ class BackupService {
     }
 
     final db = await LocalDbService.instance.database;
-    final rows = await db.query('messages', orderBy: 'created_at ASC');
+    // Lo temporal (mensajes con temporizador y fotos de una vez) nunca entra
+    // en un respaldo: si no, sobreviviría a su borrado.
+    const keep = 'expire_secs IS NULL AND view_secs IS NULL';
+    final rows = await db.query('messages', where: keep, orderBy: 'created_at ASC');
     // Los dibujos viajan dentro del respaldo (cifrado), no como rutas.
-    final media = await db.query('media');
+    final media = await db.rawQuery(
+        'SELECT media.* FROM media JOIN messages ON messages.id = media.message_id WHERE $keep');
     final payload = jsonEncode({
       'app': 'nudge',
       // De quién es: restaurarlo en otra cuenta mezclaría conversaciones ajenas.
@@ -199,11 +204,11 @@ class BackupService {
     final name = 'respaldo_nudge_${now.year}-${two(now.month)}-${two(now.day)}_${two(now.hour)}${two(now.minute)}.nudgebackup';
 
     if (destination == BackupDestination.file) {
-      final uri = await FilePicker.saveFile(
+      final uri = await AppLockService.instance.whileAway(() => FilePicker.saveFile(
         fileName: name,
         bytes: Uint8List.fromList(utf8.encode(envelope)),
         dialogTitle: 'Guardar respaldo de Nudge',
-      );
+      ));
       return uri == null ? BackupExportResult.cancelled : BackupExportResult.saved;
     }
 
@@ -211,9 +216,9 @@ class BackupService {
     final file = File(p.join(tempDir.path, name));
     await file.writeAsString(envelope);
     try {
-      final result = await SharePlus.instance.share(
+      final result = await AppLockService.instance.whileAway(() => SharePlus.instance.share(
         ShareParams(files: [XFile(file.path)], text: 'Copia de seguridad cifrada de Nudge'),
-      );
+      ));
       // Cerrar el menú sin elegir una app no guarda nada: hay que decirlo.
       return result.status == ShareResultStatus.dismissed
           ? BackupExportResult.cancelled
@@ -228,7 +233,7 @@ class BackupService {
 
   /// Devuelve cuántos mensajes se restauraron, o -1 si se canceló.
   Future<int> importEncryptedBackup(String secret) async {
-    final result = await FilePicker.pickFiles(type: FileType.any);
+    final result = await AppLockService.instance.whileAway(() => FilePicker.pickFiles(type: FileType.any));
     if (result.isEmpty || result.single.path == null) {
       return -1;
     }
@@ -308,6 +313,9 @@ class BackupService {
             'media_remote': row['media_remote'],
             'media_key': row['media_key'],
             'media_nonce': row['media_nonce'],
+            'ref': row['ref'],
+            'blur': row['blur'] ?? 0,
+            'can_save': row['can_save'] ?? 0,
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );

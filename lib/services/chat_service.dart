@@ -5,17 +5,19 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:libsignal/libsignal.dart' show LibSignalException, LibSignalErrorCode;
+import 'package:libsignal/libsignal.dart' show LibSignalException;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:cryptography/cryptography.dart' show SecretBoxAuthenticationError;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
 import 'crypto_service.dart';
+import 'device_service.dart';
 import 'local_db_service.dart';
 import 'notification_service.dart';
 import 'push_service.dart';
 import 'signal/signal_service.dart';
+import 'two_factor_service.dart';
 
 class ContactProfile {
   final String id;
@@ -49,6 +51,42 @@ class ContactProfile {
   }
 }
 
+/// Opciones que viajan DENTRO del mensaje cifrado (el servidor no las ve).
+class MessageOptions {
+  static const maxViewSecs = 15;
+
+  final String? ref;
+  final int? expireSecs;
+  final int? viewSecs;
+  final bool blur;
+  final bool canSave;
+
+  const MessageOptions({this.ref, this.expireSecs, this.viewSecs, this.blur = false, this.canSave = false});
+
+  Map<String, dynamic> toPayload() => {
+        'i': ?ref,
+        'e': ?expireSecs,
+        'v': ?viewSecs,
+        if (blur) 'bl': true,
+        if (canSave) 'dl': true,
+      };
+
+  factory MessageOptions.fromPayload(Map<String, dynamic> p) {
+    int? positive(Object? v) => v is int && v > 0 ? v : null;
+    final view = positive(p['v']);
+    final ref = p['i'];
+    return MessageOptions(
+      ref: ref is String && ref.length <= 64 ? ref : null,
+      // Máximo una semana: un valor absurdo no debe dejar un mensaje eterno
+      // que "parezca" temporal.
+      expireSecs: positive(p['e']) == null ? null : min(positive(p['e'])!, 7 * 24 * 3600),
+      viewSecs: view == null ? null : min(view, maxViewSecs),
+      blur: p['bl'] == true,
+      canSave: view == null && p['dl'] == true,
+    );
+  }
+}
+
 class ChatService {
   ChatService._();
   static final ChatService instance = ChatService._();
@@ -73,10 +111,16 @@ class ChatService {
   final _mediaReadyController = StreamController<String>.broadcast();
   Stream<String> get onMediaReady => _mediaReadyController.stream;
 
+  /// Emite el id del contacto cuyo chat cambió por un borrado remoto.
+  final _chatChangedController = StreamController<String>.broadcast();
+  Stream<String> get onChatChanged => _chatChangedController.stream;
+
   /// La cuenta se abrió en otro dispositivo: hay que cerrar sesión aquí.
-  final _accountMovedController = StreamController<void>.broadcast();
-  Stream<void> get onAccountMoved => _accountMovedController.stream;
-  bool _accountMoved = false;
+  /// Esta sesión se cerró desde otro dispositivo de la cuenta.
+  final _deviceRemovedController = StreamController<void>.broadcast();
+  Stream<void> get onDeviceRemoved => _deviceRemovedController.stream;
+  bool _deviceRemoved = false;
+  StreamSubscription<String>? _newPeerDeviceSub;
 
   String get currentUserId => _supabase.auth.currentUser!.id;
 
@@ -89,7 +133,9 @@ class ChatService {
 
   Future<void> _start() async {
     await stopListening();
-    if (_accountMoved) return;
+    // Sin el código de 2FA el servidor no deja leer nada; además una lectura
+    // vacía de las llaves no debe confundirse con "la cuenta se movió".
+    if (_deviceRemoved || TwoFactorService.instance.needsCode) return;
     // Si un aviso push estaba descifrando con la app cerrada, esperar.
     await PushService.instance.waitForBackgroundWork();
 
@@ -99,15 +145,20 @@ class ChatService {
     }
 
     try {
+      // Al volver a la app: ¿me cerraron la sesión desde otro dispositivo?
+      await DeviceService.instance.verify();
       await _signal.ensureReady();
-    } on AccountMovedException {
-      _onAccountMoved();
+    } on DeviceRemovedException {
+      _onDeviceRemoved();
       return;
     } catch (e) {
       debugPrint('No se pudieron publicar las llaves de Signal: $e');
     }
 
+    _newPeerDeviceSub ??= _signal.onNewPeerDevice.listen(_noteNewPeerDevice);
     await syncPendingMessages();
+    unawaited(touchActivity());
+    unawaited(_checkNewOwnDevices());
 
     final myId = currentUserId;
     _inboxChannel = _supabase
@@ -122,7 +173,9 @@ class ChatService {
             value: myId,
           ),
           callback: (payload) async {
-            await _processAndDestroyEnvelope(payload.newRecord);
+            if (_isMine(payload.newRecord, await _signal.myDevice())) {
+              await _processAndDestroyEnvelope(payload.newRecord);
+            }
           },
         )
         .subscribe();
@@ -147,27 +200,66 @@ class ChatService {
     }
   }
 
-  void _onAccountMoved() {
-    if (_accountMoved) return;
-    _accountMoved = true;
+  void _onDeviceRemoved() {
+    if (_deviceRemoved) return;
+    _deviceRemoved = true;
     unawaited(stopListening());
-    _accountMovedController.add(null);
+    _deviceRemovedController.add(null);
+  }
+
+  /// Aviso en el chat cuando un contacto suma un dispositivo nuevo.
+  Future<void> _noteNewPeerDevice(String peerId) async {
+    try {
+      await _localDb.saveMessage(
+        id: 'notice_${DateTime.now().microsecondsSinceEpoch}',
+        peerId: peerId,
+        senderId: peerId,
+        msgType: 'notice',
+        content: 'Tu contacto empezó a usar un dispositivo nuevo. Si no lo esperabas, comparen el número de seguridad',
+        isMine: false,
+        createdAt: utcStamp(DateTime.now()),
+      );
+      _chatChangedController.add(peerId);
+    } catch (e) {
+      debugPrint('No se pudo guardar el aviso de dispositivo nuevo: $e');
+    }
+  }
+
+  /// Avisa si se inició sesión en un dispositivo nuevo de esta cuenta.
+  Future<void> _checkNewOwnDevices() async {
+    for (final d in await DeviceService.instance.newSinceLastCheck()) {
+      await NotificationService.instance.showSecurityAlert(
+        'Nuevo inicio de sesión',
+        'Se inició sesión en "${d.name}". Si no fuiste tú, ciérrala en Seguridad → Dispositivos.',
+      );
+    }
+  }
+
+  bool _isMine(dynamic row, int mine) {
+    final device = row['recipient_device'] as int?;
+    // Sobres sin número: de la versión de un solo dispositivo (era el 1).
+    return (device ?? 1) == mine;
   }
 
   /// Descarga mensajes recibidos mientras estabas fuera del chat o desconectado.
   Future<void> syncPendingMessages() async {
-    if (_supabase.auth.currentUser == null || _accountMoved) return;
+    if (_supabase.auth.currentUser == null || _deviceRemoved) return;
+    if (TwoFactorService.instance.needsCode) return;
+    await purgeExpired();
     await _retryPendingMedia();
     try {
       final myId = currentUserId;
+      final mine = await _signal.myDevice();
+      // Cada dispositivo tiene su propio sobre: solo se tocan los de este.
       final rows = await _supabase
           .from('pending_messages')
           .select()
           .eq('recipient_id', myId)
+          .or('recipient_device.eq.$mine,recipient_device.is.null')
           .order('created_at', ascending: true);
 
       for (final row in rows) {
-        await _processAndDestroyEnvelope(row);
+        if (_isMine(row, mine)) await _processAndDestroyEnvelope(row);
       }
     } catch (e) {
       debugPrint('Sync pendiente en espera: $e');
@@ -181,11 +273,14 @@ class ChatService {
   /// descargar un dibujo). El dibujo se reintenta después desde la bóveda.
   Future<void> _processAndDestroyEnvelope(dynamic row) async {
     final msgId = row['id'] as String?;
-    if (msgId == null || _processingIds.contains(msgId) || _accountMoved) return;
+    if (msgId == null || _processingIds.contains(msgId) || _deviceRemoved) return;
     _processingIds.add(msgId);
 
     try {
       final senderId = row['sender_id'] as String;
+      final senderDevice = (row['sender_device'] as int?) ?? 1;
+      // Copia de algo que envié desde otro de mis dispositivos.
+      final fromMe = senderId == currentUserId;
       final msgType = row['msg_type'] as String;
       final ciphertext = row['ciphertext'] as String;
       final nonce = row['nonce'] as String;
@@ -202,7 +297,7 @@ class ChatService {
 
       // Si el número de seguridad de este contacto cambió, sus mensajes esperan
       // en el servidor hasta que el usuario acepte la nueva llave.
-      if (await _signal.hasIdentityChange(senderId)) return;
+      if (!fromMe && await _signal.hasIdentityChange(senderId)) return;
 
       final senderProfile = await _supabase
           .from('profiles')
@@ -221,19 +316,22 @@ class ChatService {
       try {
         clear = await _signal.decrypt(
           senderId,
+          senderDevice,
           SignalEnvelope.typeFrom(nonce),
           base64Decode(ciphertext),
         );
       } on IdentityChangedException {
-        _identityChangedController.add(senderId);
+        if (fromMe) {
+          // Uno de mis dispositivos con una llave que no reconozco: se descarta.
+          await _deleteEnvelope(msgId, mediaPath);
+        } else {
+          _identityChangedController.add(senderId);
+        }
+        return;
+      } on DeviceRemovedException {
+        _onDeviceRemoved();
         return;
       } on LibSignalException catch (e) {
-        if (e.code != LibSignalErrorCode.duplicatedMessage && !await _signal.ownsAccount()) {
-          // No era para esta llave: otro dispositivo tomó la cuenta. El sobre
-          // se deja para él.
-          _onAccountMoved();
-          return;
-        }
         // Un mensaje que no se puede descifrar no prueba nada sobre quién lo
         // envió: se descarta sin tocar la sesión.
         debugPrint('Mensaje descartado (${e.code.name}).');
@@ -245,15 +343,36 @@ class ChatService {
       String? fileKey;
       String? fileNonce;
       String? kind;
+      Map<String, dynamic> payload = const {};
       try {
-        final payload = jsonDecode(utf8.decode(clear)) as Map<String, dynamic>;
-        plainText = (payload['b'] as String?) ?? '';
-        fileKey = payload['k'] as String?;
-        fileNonce = payload['n'] as String?;
-        kind = payload['t'] as String?;
+        final decoded = jsonDecode(utf8.decode(clear));
+        if (decoded is Map<String, dynamic>) payload = decoded;
+        String? str(String k) => payload[k] is String ? payload[k] as String : null;
+        plainText = str('b') ?? '';
+        fileKey = str('k');
+        fileNonce = str('n');
+        kind = str('t');
       } on FormatException {
         // Contenido ilegible: se guarda vacío en vez de perderlo en silencio.
       }
+
+      // Órdenes de control ("borrar para ambos", "vaciar chat"). Viajan como
+      // texto normal, así que el servidor no las distingue de un mensaje.
+      // En las copias propias, 'sy' dice de qué chat es.
+      final syncPeer = payload['sy'];
+      if (fromMe && (syncPeer is! String || syncPeer == currentUserId)) {
+        await _deleteEnvelope(msgId, mediaPath);
+        return;
+      }
+      final chatPeer = fromMe ? syncPeer as String : senderId;
+
+      final control = payload['x'];
+      if (control is String) {
+        await _applyControl(chatPeer, control, payload, fromMe: fromMe);
+        await _supabase.from('pending_messages').delete().eq('id', msgId);
+        return;
+      }
+      final opts = MessageOptions.fromPayload(payload);
 
       // Fotos y dibujos viajan igual ('drawing' en el servidor); solo el
       // contenido cifrado dice cuál es, así el servidor tampoco lo sabe.
@@ -266,18 +385,23 @@ class ChatService {
 
       final isResumed =
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-      final isInsideActiveChat = isResumed && activeChatPeerId == senderId;
+      final isInsideActiveChat = isResumed && activeChatPeerId == chatPeer;
 
       final localMsg = LocalMessage(
         id: msgId,
-        peerId: senderId,
+        peerId: chatPeer,
         senderId: senderId,
         msgType: localType,
         content: isPhoto ? '[Foto]' : (isDrawing ? '[Dibujo]' : plainText),
-        isMine: false,
-        isRead: isInsideActiveChat,
+        isMine: fromMe,
+        isRead: fromMe || isInsideActiveChat,
         createdAt: createdAt,
         mediaPending: hasMedia,
+        ref: opts.ref,
+        expireSecs: opts.expireSecs,
+        viewSecs: isPhoto ? opts.viewSecs : null,
+        blur: isPhoto && opts.blur,
+        canSave: isPhoto && (fromMe || opts.canSave),
       );
 
       await _localDb.saveMessage(
@@ -286,10 +410,15 @@ class ChatService {
         senderId: localMsg.senderId,
         msgType: localMsg.msgType,
         content: localMsg.content,
-        isMine: false,
-        isRead: isInsideActiveChat,
+        isMine: fromMe,
+        isRead: localMsg.isRead,
         createdAt: localMsg.createdAt,
         pendingMedia: pending,
+        ref: localMsg.ref,
+        expireSecs: localMsg.expireSecs,
+        viewSecs: localMsg.viewSecs,
+        blur: localMsg.blur,
+        canSave: localMsg.canSave,
       );
 
       // El archivo del dibujo se queda en el servidor hasta descargarlo.
@@ -297,12 +426,20 @@ class ChatService {
 
       _incomingController.add(localMsg);
 
+      if (fromMe) {
+        if (pending != null) await _downloadMedia(pending);
+        return; // Lo que yo envié no se notifica.
+      }
+
       final isNudge = msgType == 'nudge' || msgType == 'super_nudge';
+      // Lo temporal no se copia en la notificación: ahí no se borraría.
       final preview = isNudge
           ? 'Te envió un zumbido'
           : isPhoto
-              ? '📷 Te envió una foto'
-              : (isDrawing ? '🎨 Envió un dibujo' : plainText);
+              ? (localMsg.viewSecs != null ? '📷 Te envió una foto temporal' : '📷 Te envió una foto')
+              : isDrawing
+                  ? '🎨 Envió un dibujo'
+                  : (localMsg.expireSecs != null ? '⏱ Mensaje temporal' : plainText);
 
       await NotificationService.instance.notifyIncoming(
         senderName: senderName,
@@ -317,6 +454,89 @@ class ChatService {
     } finally {
       _processingIds.remove(msgId);
     }
+  }
+
+  /// [fromMe]: la orden viene de otro de mis dispositivos y borra mis
+  /// mensajes; si viene del contacto, solo puede borrar los suyos.
+  Future<void> _applyControl(String chatPeer, String control, Map<String, dynamic> payload,
+      {bool fromMe = false}) async {
+    switch (control) {
+      case 'del':
+        final refs = (payload['r'] as List?)?.whereType<String>().toList() ?? const <String>[];
+        await _localDb.deleteByRefs(chatPeer, refs, mine: fromMe);
+      case 'clear':
+        await _localDb.clearChat(chatPeer);
+      default:
+        return; // Orden desconocida (de una versión más nueva): se ignora.
+    }
+    _chatChangedController.add(chatPeer);
+  }
+
+  // ───────────── Borrado por inactividad ─────────────
+
+  int? _inactivityMonths;
+  String? _touchedFor;
+
+  /// Plazo elegido (1, 3 o 6 meses), o null si aún no se sabe.
+  int? get inactivityMonths => _inactivityMonths;
+
+  /// Marca la cuenta como usada hoy (una vez por sesión de la app). Solo se
+  /// llama con la app abierta: un aviso push no cuenta como uso.
+  Future<int?> touchActivity() async {
+    final uid = _supabase.auth.currentUser?.id;
+    if (uid == null) return null;
+    if (_touchedFor == uid && _inactivityMonths != null) return _inactivityMonths;
+    try {
+      final months = await _supabase.rpc('touch_activity');
+      _inactivityMonths = (months as num?)?.toInt();
+      _touchedFor = uid;
+    } catch (e) {
+      // Sin la migración 20261210 en Supabase todavía: no pasa nada.
+      debugPrint('No se pudo registrar la actividad: $e');
+    }
+    return _inactivityMonths;
+  }
+
+  Future<void> setInactivityMonths(int months) async {
+    await _supabase.rpc('set_inactivity_months', params: {'p_months': months});
+    _inactivityMonths = months;
+  }
+
+  // ───────────── Borrar y temporales ─────────────
+
+  /// Borra mensajes solo en este teléfono.
+  Future<void> deleteForMe(List<LocalMessage> messages) =>
+      _localDb.deleteMessages([for (final m in messages) m.id]);
+
+  /// Borra mensajes propios en los dos teléfonos. Los mensajes de versiones
+  /// anteriores no tienen identificador común y solo se borran aquí.
+  Future<void> deleteForBoth(ContactProfile peer, List<LocalMessage> messages) async {
+    final refs = [for (final m in messages) if (m.isMine && m.ref != null) m.ref!];
+    if (refs.isNotEmpty) {
+      await _sendSignal(peer: peer, msgType: 'text', payload: {'x': 'del', 'r': refs});
+    }
+    await deleteForMe(messages);
+  }
+
+  /// Vacía la conversación en los dos teléfonos.
+  Future<void> clearChatForBoth(ContactProfile peer) async {
+    await _sendSignal(peer: peer, msgType: 'text', payload: {'x': 'clear'});
+    await _localDb.clearChat(peer.id);
+  }
+
+  /// Borra los temporales vencidos y avisa a la pantalla.
+  Future<int> purgeExpired() async {
+    try {
+      return await _localDb.purgeExpired();
+    } catch (e) {
+      debugPrint('No se pudieron borrar los temporales: $e');
+      return 0;
+    }
+  }
+
+  static String _newRef() {
+    final rnd = Random.secure();
+    return base64UrlEncode(List<int>.generate(12, (_) => rnd.nextInt(256)));
   }
 
   Future<void> _deleteEnvelope(String msgId, String? mediaPath) async {
@@ -383,133 +603,189 @@ class ChatService {
     required ContactProfile peer,
     required String plainText,
     String msgType = 'text',
+    int? expireSecs,
   }) async {
-    await _sendSignal(peer: peer, msgType: msgType, payload: {'b': plainText});
+    final opts = MessageOptions(ref: _newRef(), expireSecs: expireSecs);
+    await _sendSignal(peer: peer, msgType: msgType, payload: {'b': plainText, ...opts.toPayload()});
 
-    final nowIso = utcStamp(DateTime.now());
-    final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
-
-    await _localDb.saveMessage(
-      id: localId,
+    final now = DateTime.now();
+    final message = LocalMessage(
+      id: 'local_${now.microsecondsSinceEpoch}',
       peerId: peer.id,
       senderId: currentUserId,
       msgType: msgType,
       content: plainText,
       isMine: true,
-      createdAt: nowIso,
+      createdAt: utcStamp(now),
+      ref: opts.ref,
+      expireSecs: expireSecs,
+      // En el teléfono de quien envía, la cuenta atrás empieza al enviar.
+      expiresAt: expireSecs == null ? null : utcStamp(now.add(Duration(seconds: expireSecs))),
     );
-
-    return LocalMessage(
-      id: localId,
-      peerId: peer.id,
-      senderId: currentUserId,
-      msgType: msgType,
-      content: plainText,
-      isMine: true,
-      createdAt: nowIso,
-    );
+    await _saveOwn(message);
+    return message;
   }
+
+  Future<void> _saveOwn(LocalMessage m, {Uint8List? media}) => _localDb.saveMessage(
+        id: m.id,
+        peerId: m.peerId,
+        senderId: m.senderId,
+        msgType: m.msgType,
+        content: m.content,
+        isMine: true,
+        createdAt: m.createdAt,
+        media: media,
+        ref: m.ref,
+        expireSecs: m.expireSecs,
+        expiresAt: m.expiresAt,
+        viewSecs: m.viewSecs,
+        blur: m.blur,
+        canSave: m.canSave,
+      );
 
   /// Cifra un dibujo PNG transparente, lo sube al bucket privado y envía la referencia.
   Future<LocalMessage> sendEncryptedDrawing({
     required ContactProfile peer,
     required Uint8List pngBytes,
+    int? expireSecs,
   }) =>
-      _sendMedia(peer: peer, bytes: pngBytes, localType: 'drawing', label: '[Dibujo]');
+      _sendMedia(
+          peer: peer,
+          bytes: pngBytes,
+          localType: 'drawing',
+          label: '[Dibujo]',
+          opts: MessageOptions(ref: _newRef(), expireSecs: expireSecs));
 
   /// Envía una foto ya limpia de metadatos (ver PhotoService.sanitize).
+  /// [viewSecs] (1 a 15) la vuelve temporal: se ve una vez y se borra.
   Future<LocalMessage> sendEncryptedPhoto({
     required ContactProfile peer,
     required Uint8List jpegBytes,
+    int? expireSecs,
+    int? viewSecs,
+    bool blur = false,
+    bool canSave = false,
   }) =>
-      _sendMedia(peer: peer, bytes: jpegBytes, localType: 'image', label: '[Foto]', kind: 'photo');
+      _sendMedia(
+        peer: peer,
+        bytes: jpegBytes,
+        localType: 'image',
+        label: '[Foto]',
+        kind: 'photo',
+        opts: MessageOptions(
+          ref: _newRef(),
+          expireSecs: expireSecs,
+          viewSecs: viewSecs?.clamp(1, MessageOptions.maxViewSecs),
+          blur: blur,
+          // Una foto temporal nunca se puede guardar.
+          canSave: viewSecs == null && canSave,
+        ),
+      );
 
   Future<LocalMessage> _sendMedia({
     required ContactProfile peer,
     required Uint8List bytes,
     required String localType,
     required String label,
+    required MessageOptions opts,
     String? kind,
   }) async {
     // Cada archivo lleva su propia llave aleatoria, que viaja dentro del
     // mensaje cifrado con Signal.
     final encryptedFile = await _crypto.encryptWithRandomKey(bytes);
 
-    final fileName = '${DateTime.now().millisecondsSinceEpoch}.enc';
-    final storagePath = '${peer.id}/$currentUserId/$fileName';
+    await _sendSignal(
+      peer: peer,
+      msgType: 'drawing',
+      payload: {
+        'b': '',
+        'k': encryptedFile.keyBase64,
+        'n': encryptedFile.nonceBase64,
+        't': ?kind,
+        ...opts.toPayload(),
+      },
+      file: encryptedFile.bytes,
+    );
 
-    await _supabase.storage
-        .from('encrypted-drawings')
-        .uploadBinary(storagePath, encryptedFile.bytes);
-
-    try {
-      await _sendSignal(
-        peer: peer,
-        msgType: 'drawing',
-        payload: {
-          'b': '',
-          'k': encryptedFile.keyBase64,
-          'n': encryptedFile.nonceBase64,
-          't': ?kind,
-        },
-        mediaPath: storagePath,
-      );
-    } catch (_) {
-      await _supabase.storage.from('encrypted-drawings').remove([storagePath]);
-      rethrow;
-    }
-
-    final nowIso = utcStamp(DateTime.now());
-    final localId = 'local_${DateTime.now().microsecondsSinceEpoch}';
-
+    final now = DateTime.now();
+    final message = LocalMessage(
+      id: 'local_${now.microsecondsSinceEpoch}',
+      peerId: peer.id,
+      senderId: currentUserId,
+      msgType: localType,
+      content: label,
+      isMine: true,
+      createdAt: utcStamp(now),
+      ref: opts.ref,
+      expireSecs: opts.expireSecs,
+      expiresAt: opts.expireSecs == null ? null : utcStamp(now.add(Duration(seconds: opts.expireSecs!))),
+      viewSecs: opts.viewSecs,
+      blur: opts.blur,
+      canSave: true, // Quien la tomó siempre puede guardarla.
+    );
     // El archivo se guarda dentro de la bóveda cifrada, no suelto en disco.
-    await _localDb.saveMessage(
-      id: localId,
-      peerId: peer.id,
-      senderId: currentUserId,
-      msgType: localType,
-      content: label,
-      isMine: true,
-      createdAt: nowIso,
-      media: bytes,
-    );
-
-    return LocalMessage(
-      id: localId,
-      peerId: peer.id,
-      senderId: currentUserId,
-      msgType: localType,
-      content: label,
-      isMine: true,
-      createdAt: nowIso,
-    );
+    await _saveOwn(message, media: bytes);
+    return message;
   }
 
+  /// Cifra y deja un sobre para cada dispositivo del contacto, más una copia
+  /// (con 'sy' = el chat) para cada uno de mis otros dispositivos. Con [file],
+  /// cada sobre lleva su propia copia del archivo cifrado: así cada dispositivo
+  /// borra la suya al descargarla sin quitársela a los demás.
   Future<void> _sendSignal({
     required ContactProfile peer,
     required String msgType,
     required Map<String, dynamic> payload,
-    String? mediaPath,
+    Uint8List? file,
   }) async {
-    final SignalEnvelope envelope;
+    final List<DeviceEnvelope> toPeer;
+    final List<DeviceEnvelope> toMine;
     try {
-      envelope = await _signal.encrypt(
-        peer.id,
-        Uint8List.fromList(utf8.encode(jsonEncode(payload))),
-      );
-    } on AccountMovedException {
-      _onAccountMoved();
+      toPeer = await _signal.encryptForUser(peer.id, Uint8List.fromList(utf8.encode(jsonEncode(payload))));
+      if (toPeer.isEmpty) {
+        throw Exception('Tu contacto necesita abrir la versión nueva de Nudge para recibir mensajes.');
+      }
+      toMine = await _signal.encryptForUser(
+          currentUserId, Uint8List.fromList(utf8.encode(jsonEncode({...payload, 'sy': peer.id}))));
+    } on DeviceRemovedException {
+      _onDeviceRemoved();
       rethrow;
     }
-    // Regla del proyecto: sin .select().single() (RLS solo deja leer al destinatario).
-    await _supabase.from('pending_messages').insert({
-      'sender_id': currentUserId,
-      'recipient_id': peer.id,
-      'msg_type': msgType,
-      'ciphertext': base64Encode(envelope.body),
-      'nonce': envelope.marker,
-      'media_path': ?mediaPath,
-    });
+
+    final me = currentUserId;
+    final mine = await _signal.myDevice();
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final uploaded = <String>[];
+    try {
+      final rows = <Map<String, dynamic>>[];
+      for (final e in [...toPeer, ...toMine]) {
+        String? path;
+        if (file != null) {
+          path = '${e.userId}/$me/${stamp}_${e.deviceId}.enc';
+          await _supabase.storage.from('encrypted-drawings').uploadBinary(path, file);
+          uploaded.add(path);
+        }
+        rows.add({
+          'sender_id': me,
+          'sender_device': mine,
+          'recipient_id': e.userId,
+          'recipient_device': e.deviceId,
+          'msg_type': msgType,
+          'ciphertext': base64Encode(e.envelope.body),
+          'nonce': e.envelope.marker,
+          'media_path': ?path,
+        });
+      }
+      // Regla del proyecto: sin .select().single() (RLS solo deja leer al destinatario).
+      await _supabase.from('pending_messages').insert(rows);
+    } catch (_) {
+      if (uploaded.isNotEmpty) {
+        try {
+          await _supabase.storage.from('encrypted-drawings').remove(uploaded);
+        } catch (_) {}
+      }
+      rethrow;
+    }
   }
 
   // ───────────── Número de seguridad ─────────────
@@ -719,20 +995,29 @@ class ChatService {
     });
   }
 
-  /// Cierra sesión en este teléfono. Si [accountMoved], la cuenta se abrió en
-  /// otro dispositivo: se olvida la identidad de aquí para que, si vuelves a
-  /// entrar, este teléfono la recupere con una llave nueva.
-  Future<void> signOut({bool accountMoved = false}) async {
+  /// Cierra sesión en este teléfono. Si [deviceRemoved], otro dispositivo de
+  /// la cuenta cerró esta sesión (p. ej. un teléfono robado): se borran aquí
+  /// los chats, la llave Signal y el registro del dispositivo.
+  Future<void> signOut({bool deviceRemoved = false}) async {
     await stopListening();
-    await PushService.instance.unregister();
-    if (accountMoved) {
+    final uid = _supabase.auth.currentUser?.id;
+    if (deviceRemoved) {
       await _signal.reset();
+      try {
+        await _localDb.wipeLocalVault();
+      } catch (e) {
+        debugPrint('No se pudo borrar la bóveda: $e');
+      }
+      if (uid != null) await DeviceService.instance.forget(uid);
     } else {
+      await PushService.instance.unregister();
       _signal.forgetSessionCache();
+      await _localDb.close();
     }
-    await _localDb.close();
-    _accountMoved = false;
-    await _supabase.auth.signOut();
+    _deviceRemoved = false;
+    try {
+      await _supabase.auth.signOut(scope: SignOutScope.local);
+    } catch (_) {}
   }
 
   /// Ejecuta la Edge Function `delete-account` y limpia toda la bóveda local y llaves.

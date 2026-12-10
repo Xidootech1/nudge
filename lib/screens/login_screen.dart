@@ -7,6 +7,10 @@ import '../services/tor_connection.dart';
 import 'connection_screen.dart';
 import 'contacts_screen.dart';
 import 'reset_password_screen.dart';
+import '../services/two_factor_service.dart';
+import '../services/device_service.dart';
+import '../services/signal/signal_service.dart' show SignalService;
+import 'two_factor_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   final VoidCallback onToggleTheme;
@@ -78,6 +82,7 @@ class _LoginScreenState extends State<LoginScreen> {
           return;
         }
 
+        await DeviceService.instance.ensureRegistered();
         await ChatService.instance.createMyProfile(
           username: username,
           displayName: _displayNameCtrl.text,
@@ -89,6 +94,26 @@ class _LoginScreenState extends State<LoginScreen> {
           password: password,
         );
         if (res.user == null) throw Exception('Credenciales inválidas.');
+
+        // Con verificación en dos pasos, nada se abre sin el código.
+        if (TwoFactorService.instance.needsCode) {
+          if (!mounted) return;
+          final ok = await Navigator.of(context).push<bool>(
+            MaterialPageRoute(builder: (_) => const TwoFactorScreen(), fullscreenDialog: true),
+          );
+          if (ok != true) return;
+        }
+
+        // Antes de leer nada: el servidor solo responde a dispositivos registrados.
+        try {
+          await DeviceService.instance.ensureRegistered();
+        } on DeviceRemovedException {
+          // Este teléfono fue cerrado antes desde otro: entra como nuevo.
+          await DeviceService.instance.forget(res.user!.id);
+          await SignalService.instance.reset();
+          await LocalDbService.instance.wipeLocalVault();
+          await DeviceService.instance.ensureRegistered();
+        }
 
         await supabase.from('profiles').update({
           'status': _selectedStatus.dbValue,

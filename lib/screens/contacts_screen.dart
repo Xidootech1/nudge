@@ -5,11 +5,13 @@ import '../core/theme.dart';
 import '../services/backup_service.dart';
 import '../services/push_service.dart';
 import '../services/chat_service.dart';
+import '../services/device_service.dart';
 import '../services/local_db_service.dart';
 import '../services/tor_connection.dart';
 import 'chat_screen.dart';
 import 'connection_screen.dart';
 import 'login_screen.dart';
+import 'security_screen.dart';
 
 class ContactsScreen extends StatefulWidget {
   final VoidCallback onToggleTheme;
@@ -47,7 +49,16 @@ class _ContactsScreenState extends State<ContactsScreen> {
   StreamSubscription<void>? _movedSub;
 
   Future<void> _initAll() async {
-    _movedSub = _chat.onAccountMoved.listen((_) => _handleAccountMoved());
+    _movedSub = _chat.onDeviceRemoved.listen((_) => _handleDeviceRemoved());
+    // Sin dispositivo registrado el servidor no entrega ningún dato.
+    try {
+      await DeviceService.instance.ensureRegistered();
+    } on DeviceRemovedException {
+      await _handleDeviceRemoved();
+      return;
+    } catch (e) {
+      debugPrint('No se pudo registrar el dispositivo: $e');
+    }
     if (!await _ensureProfile()) return;
     await _chat.startListening();
     unawaited(PushService.instance.register());
@@ -62,19 +73,18 @@ class _ContactsScreenState extends State<ContactsScreen> {
     );
   }
 
-  /// Otro dispositivo abrió esta cuenta. Nudge funciona en un dispositivo a
-  /// la vez: este deja de leer el buzón para no borrar mensajes del otro.
-  Future<void> _handleAccountMoved() async {
-    await _chat.signOut(accountMoved: true);
+  /// Otro dispositivo de la cuenta cerró esta sesión: se borran aquí los
+  /// chats y las llaves, por si este teléfono se perdió o lo robaron.
+  Future<void> _handleDeviceRemoved() async {
+    await _chat.signOut(deviceRemoved: true);
     if (!mounted) return;
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Tu cuenta se abrió en otro dispositivo'),
+        title: const Text('Se cerró la sesión en este dispositivo'),
         content: const Text(
-          'Nudge funciona en un dispositivo a la vez. Cerramos la sesión aquí. '
-          'Si vuelves a entrar en este teléfono, el otro se cerrará y tus '
-          'contactos verán que tu número de seguridad cambió.',
+          'La cerraron desde otro de tus dispositivos. Por seguridad, los chats y las llaves de este '
+          'teléfono se borraron. Si vuelves a entrar aquí, será un dispositivo nuevo.',
         ),
         actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Entendido'))],
       ),
@@ -353,6 +363,15 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 onTap: () {
                   Navigator.pop(ctx);
                   widget.onToggleTheme();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.lock_outline_rounded),
+                title: const Text('Seguridad'),
+                subtitle: const Text('Capturas de pantalla, PIN y huella'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  SecurityScreen.open(context);
                 },
               ),
               ListTile(
@@ -644,6 +663,11 @@ class _ContactsScreenState extends State<ContactsScreen> {
   }
 
   Future<void> _confirmDeleteAccount() async {
+    // Un dispositivo nuevo espera 24 h (el servidor también lo comprueba).
+    if (!DeviceService.instance.isTrusted) {
+      _snack('Este dispositivo es nuevo: podrás eliminar la cuenta 24 horas después de iniciar sesión aquí.');
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(

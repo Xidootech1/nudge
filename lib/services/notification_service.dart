@@ -2,6 +2,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:vibration/vibration.dart';
 
+import 'app_lock_service.dart';
+
 class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
@@ -51,16 +53,37 @@ class NotificationService {
       enableVibration: true,
     );
 
+    // Con "ocultar contenido" la notificación no dice quién ni qué.
+    final hide = (await AppLockService.readSettings()).hidePreviews;
+
     await _plugin.show(
       id: DateTime.now().millisecondsSinceEpoch.remainder(100000),
-      title: isNudge ? '⚡ ¡Nudge de $senderName!' : senderName,
-      body: body,
+      title: hide ? 'Nudge' : (isNudge ? '⚡ ¡Nudge de $senderName!' : senderName),
+      body: hide ? (isNudge ? 'Recibiste un zumbido' : 'Mensaje nuevo') : body,
       notificationDetails: const NotificationDetails(android: androidDetails),
     );
 
     if (isNudge && isAppResumed && await Vibration.hasVibrator()) {
       Vibration.vibrate(pattern: [0, 90, 50, 140, 50, 200]);
     }
+  }
+
+  /// Aviso de seguridad (p. ej. inicio de sesión en un dispositivo nuevo).
+  Future<void> showSecurityAlert(String title, String body) async {
+    await init(requestPermission: false);
+    const androidDetails = AndroidNotificationDetails(
+      'nudge_security_channel',
+      'Seguridad de la cuenta',
+      channelDescription: 'Inicios de sesión en dispositivos nuevos',
+      importance: Importance.max,
+      priority: Priority.high,
+    );
+    await _plugin.show(
+      id: 1,
+      title: title,
+      body: body,
+      notificationDetails: const NotificationDetails(android: androidDetails),
+    );
   }
 
   /// Aviso genérico cuando un mensaje llegó pero no se pudo descifrar en
