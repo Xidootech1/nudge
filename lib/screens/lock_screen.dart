@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/theme.dart';
+import '../features/nudge_space/secure_theme.dart';
 import '../services/app_lock_service.dart';
 import '../services/device_service.dart';
 import '../services/two_factor_service.dart';
@@ -112,15 +113,19 @@ class _LockScreenState extends State<LockScreen> {
     }
   }
 
+  // El candado se dibuja siempre con el tema base de Nudge y opaco, aunque
+  // arriba quede el tema de un contacto (Nudge Space).
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SecureTheme(child: Builder(builder: _buildLocked));
+
+  Widget _buildLocked(BuildContext context) {
     final theme = Theme.of(context);
     final wait = _lock.waitBeforeNextTry;
     final waiting = wait > Duration.zero;
     final isPin = _lock.settings.kind == LockKind.pin;
 
     return Material(
-      color: theme.scaffoldBackgroundColor,
+      color: theme.scaffoldBackgroundColor.withAlpha(255),
       child: SafeArea(
         child: Center(
           child: SingleChildScrollView(
