@@ -562,18 +562,7 @@ void main() {
           test('$field = $url', () {
             final m = baseManifest();
             m[field] = field == 'stickers' ? ['stickers/1.png', url] : url;
-            final reason = field == 'font' && !url.contains('://')
-                ? null // una fuente rara sin esquema solo cae a la local
-                : SpaceRejectReason.remoteUrl;
-            if (reason == null) {
-              final space = parse(buildPackage(manifest: m));
-              expect(space.manifest.font, NudgeTheme.mono);
-              expect(space.manifest.fontFellBack, isTrue);
-            } else if (field == 'font' || url.contains('://') || url.startsWith('//') || url.contains(':')) {
-              expectRejected(buildPackage(manifest: m), SpaceRejectReason.remoteUrl);
-            } else {
-              expectRejected(buildPackage(manifest: m), SpaceRejectReason.invalidPath);
-            }
+            expectRejected(buildPackage(manifest: m), SpaceRejectReason.remoteUrl);
           });
         }
       }
@@ -653,8 +642,13 @@ void main() {
       });
 
       test('más de 4 stickers', () {
-        final files = baseFiles();
-        final m = baseManifest();
+        // Sin audio ni sonido de Nudge para no pasar de 8 entradas en el zip.
+        final files = baseFiles()
+          ..remove('media/loop.ogg')
+          ..remove('media/nudge.opus');
+        final m = baseManifest()
+          ..remove('audio')
+          ..remove('nudgeSound');
         final stickers = <String>[];
         for (var i = 1; i <= 5; i++) {
           files['stickers/s$i.png'] = realPng(16, 16);
@@ -676,7 +670,7 @@ void main() {
     group('path traversal y bombas zip', () {
       for (final name in ['../evil.png', 'media/../../evil.png', '/etc/passwd', r'..\evil.png', r'C:\evil.png',
         'C:/evil.png', 'media/./x.png', 'media/\u0000.png']) {
-        test('entrada "$name"', () {
+        test('entrada ${jsonEncode(name)}', () {
           expectRejected(buildPackage(extra: [ZipSpec(name, realPng(8, 8))]), SpaceRejectReason.invalidPath);
         });
       }
@@ -741,10 +735,10 @@ void main() {
       });
 
       test('método de compresión desconocido o cifrado se rechaza', () {
-        expectRejected(buildPackage(extra: []).let((_) => buildZip([
-              ZipSpec('space.json', utf8.encode(jsonEncode({'format': 'nudgespace', 'version': 1, 'name': 'x'})),
-                  deflate: false, method: 12),
-            ])), SpaceRejectReason.badZip);
+        expectRejected(buildZip([
+          ZipSpec('space.json', utf8.encode(jsonEncode({'format': 'nudgespace', 'version': 1, 'name': 'x'})),
+              deflate: false, method: 12),
+        ]), SpaceRejectReason.badZip);
         expectRejected(buildZip([
           ZipSpec('space.json', utf8.encode(jsonEncode({'format': 'nudgespace', 'version': 1, 'name': 'x'})),
               flags: 1),
@@ -1014,8 +1008,8 @@ final b = "\${'https:' '//'}";
 
     for (final variant in [
       ('opaco', '#FFFF00', true),
-      ('transparente', '#00FFFF00', true),
-      ('sin SecureBaseTheme', '#80FFFF00', false),
+      ('transparente', '#FFFF0000', true),
+      ('sin SecureBaseTheme', '#FFFF0080', false),
     ]) {
       testWidgets('LockScreen usa el tema base y fondo opaco (contacto ${variant.$1})', (tester) async {
         final contact = extremeContactTheme(background: variant.$2);
@@ -1033,7 +1027,7 @@ final b = "\${'https:' '//'}";
         expect(isContactColor(theme.colorScheme.onSurface), isFalse);
 
         final material = tester.widget<Material>(
-            find.ancestor(of: title, matching: find.byType(Material)).last);
+            find.ancestor(of: title, matching: find.byType(Material)).first);
         expect(material.color, isNotNull);
         expect((material.color!.a * 255).round(), 255);
         expect(material.color, base.scaffoldBackgroundColor.withAlpha(255));
@@ -1065,6 +1059,7 @@ final b = "\${'https:' '//'}";
       final box = tester.widget<Container>(find.byKey(IdentityChangedBanner.boxKey));
       final deco = box.decoration! as BoxDecoration;
       expect(isContactColor(deco.color), isFalse);
+      expect((deco.color!.a * 255).round(), 255, reason: 'El aviso debe ser opaco sobre el fondo del contacto');
       expect(isContactColor((deco.border! as Border).top.color), isFalse);
 
       for (final label in ['Ver número', 'Aceptar']) {
@@ -1154,8 +1149,4 @@ final b = "\${'https:' '//'}";
       expect(state.controller.isPlaying, isFalse);
     });
   });
-}
-
-extension<T> on T {
-  R let<R>(R Function(T) f) => f(this);
 }
