@@ -39,6 +39,9 @@
   `flutter run --dart-define=SUPABASE_URL=<URL> --dart-define=SUPABASE_ANON_KEY=<KEY>`
   Para push, agregar `--dart-define` `FIREBASE_API_KEY`, `FIREBASE_APP_ID`, `FIREBASE_SENDER_ID` y `FIREBASE_PROJECT_ID` (sin ellos la app funciona sin push).
 
+## Herramientas de diseño (EGM)
+- `.claude/skills/egm-*` y `.claude/agents/`: Elephant-Goldfish Model de Google (Apache-2.0), copiado del plugin; ver `.claude/EGM-README.md`. Flujo: `/egm-brainstorm` → `/egm-draft` → `/egm-review`; `/egm-lite` para algo pequeño.
+
 ## Reglas de Código (Evitar Regresiones)
 1. En `chat_service.dart`, al insertar en `pending_messages`, NO encadenar `.select().single()` porque las políticas RLS solo permiten `SELECT` al destinatario.
 2. En `file_picker` instalado, usar `FilePicker.pickFiles(...)` directamente (devuelve `List<PlatformFile>?`, no existe `.platform`).
