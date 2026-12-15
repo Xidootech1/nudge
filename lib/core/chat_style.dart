@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
-import 'theme.dart';
+import '../features/nudge_space/secure_theme.dart';
+import 'nudge_theme_engine.dart';
 
 /// Colores y formas del área del chat, en un solo lugar.
 ///
-/// Hoy solo existe el estilo base ([ChatStyle.base]), con los mismos valores
-/// que antes estaban sueltos en `chat_screen.dart`. Más adelante, Nudge Space
+/// El estilo base sale de la paleta del tema integrado activo
+/// ([ChatStyle.fromPalette]). Más adelante, Nudge Space
 /// podrá derivar otro estilo para la parte cosmética (fondo y burbujas de
 /// texto) con [copyWith].
 ///
@@ -33,7 +34,7 @@ class ChatStyle {
     required this.drawingSheet,
     required this.drawingCanvas,
     required this.drawingCanvasBorder,
-    this.bubbleRadius = 16,
+    this.bubbleRadius = NudgeLayout.radiusBubble,
     this.bubbleTailRadius = 4,
   });
 
@@ -70,52 +71,46 @@ class ChatStyle {
   /// Esquina de la "cola", del lado de quien envía.
   final double bubbleTailRadius;
 
-  static const _muted = Color(0xFF8A8D96);
+  /// Estilo del chat derivado de una paleta integrada (Aero '09 o E-Ink).
+  factory ChatStyle.fromPalette(NudgePalette p) {
+    final glass = p.surfaceGlass != p.surface;
+    final line = Color.alphaBlend(p.textMuted.withValues(alpha: 0.35), p.surface);
+    return ChatStyle(
+      background: p.bg,
+      bubbleMine: p.primary,
+      bubbleMineText: p.onPrimary,
+      bubbleMineBorder: glass ? p.borderSpecular : p.primary,
+      bubbleMineMeta: p.onPrimary.withValues(alpha: 0.78),
+      bubblePeer: glass ? p.surfaceGlass : p.surface,
+      bubblePeerText: p.text,
+      bubblePeerBorder: glass ? p.borderSpecular : line,
+      meta: p.textMuted,
+      nudgePill: p.accent.withValues(alpha: 0.14),
+      nudgePillBorder: p.accent.withValues(alpha: 0.4),
+      nudgePillText: p.brightness == Brightness.dark ? p.accent : p.text,
+      composer: p.surface,
+      composerBorder: line,
+      drawingSheet: p.surface,
+      drawingCanvas: p.bg,
+      drawingCanvasBorder: line,
+      bubbleRadius: NudgeLayout.radiusBubble,
+    );
+  }
 
-  static final dark = ChatStyle(
-    background: Color(0xFF0C0D10),
-    bubbleMine: Color(0xFF1F242D),
-    bubbleMineText: Colors.white,
-    bubbleMineBorder: NudgeTheme.accent.withValues(alpha: 0.35),
-    bubbleMineMeta: Colors.white60,
-    bubblePeer: Color(0xFF16181D),
-    bubblePeerText: Color(0xFFF4F4F4),
-    bubblePeerBorder: Color(0xFF26262A),
-    meta: _muted,
-    nudgePill: NudgeTheme.accent.withValues(alpha: 0.14),
-    nudgePillBorder: NudgeTheme.accent.withValues(alpha: 0.4),
-    nudgePillText: NudgeTheme.accent,
-    composer: Color(0xFF0C0D10),
-    composerBorder: Color(0xFF26262A),
-    drawingSheet: Color(0xFF16181D),
-    drawingCanvas: Color(0xFF0C0D10),
-    drawingCanvasBorder: Color(0xFF26262A),
-  );
+  static final dark = ChatStyle.fromPalette(NudgePalettes.aeroDark);
+  static final light = ChatStyle.fromPalette(NudgePalettes.aeroLight);
+  static final Map<NudgePalette, ChatStyle> _cache = {};
 
-  static final light = ChatStyle(
-    background: Color(0xFFF4F3EF),
-    bubbleMine: Color(0xFF121214),
-    bubbleMineText: Colors.white,
-    bubbleMineBorder: NudgeTheme.accent.withValues(alpha: 0.35),
-    bubbleMineMeta: Colors.white60,
-    bubblePeer: Colors.white,
-    bubblePeerText: Color(0xFF121214),
-    bubblePeerBorder: Color(0xFFE2E2E6),
-    meta: _muted,
-    nudgePill: NudgeTheme.accent.withValues(alpha: 0.14),
-    nudgePillBorder: NudgeTheme.accent.withValues(alpha: 0.4),
-    nudgePillText: NudgeTheme.accent,
-    composer: Color(0xFFF4F3EF),
-    composerBorder: Color(0xFFE2E2E6),
-    drawingSheet: Color(0xFFF4F3EF),
-    drawingCanvas: Colors.white,
-    drawingCanvasBorder: Color(0xFFE2E2E6),
-  );
-
-  /// El estilo de la app según el brillo del tema actual.
+  /// El estilo de Aero '09 según el brillo.
   static ChatStyle base(Brightness brightness) => brightness == Brightness.dark ? dark : light;
 
-  static ChatStyle of(BuildContext context) => base(Theme.of(context).brightness);
+  /// El estilo del tema integrado activo. Lee el tema base de la app
+  /// ([SecureTheme.baseOf]), nunca el de un contacto que haya arriba.
+  static ChatStyle of(BuildContext context) {
+    final palette = SecureTheme.baseOf(context).extension<NudgeThemeExt>()?.palette;
+    if (palette == null) return base(Theme.of(context).brightness);
+    return _cache.putIfAbsent(palette, () => ChatStyle.fromPalette(palette));
+  }
 
   /// Bordes de una burbuja de texto, con la cola del lado de quien envía.
   BorderRadius bubbleBorderRadius({required bool mine}) => BorderRadius.only(

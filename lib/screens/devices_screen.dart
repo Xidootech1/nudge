@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../core/theme.dart';
 import '../services/device_service.dart';
 
 /// Dispositivos con sesión abierta en la cuenta. Desde uno de confianza (más
@@ -76,7 +75,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error, foregroundColor: Theme.of(context).colorScheme.onError),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Cerrar sesión'),
           ),
@@ -143,11 +142,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       : 'Este dispositivo es nuevo. Hasta el ${_dateTime(trustedUntil)} no puede cerrar otras sesiones ni hacer cambios de seguridad.',
                 ),
               ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
               child: Text(
                 'Cada dispositivo tiene su propia llave. Si ves uno que no reconoces, cierra su sesión y cambia tu contraseña.',
-                style: TextStyle(fontSize: 13, color: Color(0xFF8A8D96)),
+                style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant),
               ),
             ),
             if (_error != null) Padding(padding: const EdgeInsets.all(16), child: Text(_error!)),
@@ -160,7 +159,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
               ListTile(
                 leading: Icon(
                   d.platform == 'ios' ? Icons.phone_iphone : Icons.phone_android,
-                  color: d.isThis ? NudgeTheme.accent : null,
+                  color: d.isThis ? Theme.of(context).colorScheme.primary : null,
                 ),
                 title: Text(d.isThis ? '${d.name} (este)' : d.name),
                 subtitle: Text(
@@ -180,7 +179,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       )
                     : IconButton(
                         tooltip: 'Cerrar sesión',
-                        icon: const Icon(Icons.logout, color: Colors.redAccent),
+                        icon: Icon(Icons.logout, color: Theme.of(context).colorScheme.error),
                         onPressed: () => _remove(d),
                       ),
               ),

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'core/theme.dart';
 import 'screens/contacts_screen.dart';
 import 'screens/login_screen.dart';
 import 'services/chat_service.dart';
@@ -16,11 +15,16 @@ import 'screens/two_factor_screen.dart';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 
+import 'core/appearance_controller.dart';
+import 'core/font_registry.dart';
 import 'features/nudge_space/secure_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   PushService.instance.attachMainIsolate();
+  // Licencias OFL de las fuentes incluidas (sin red) y apariencia guardada.
+  NudgeFontRegistry.instance.registerOflLicenses();
+  await AppearanceController.instance.load();
 
   // Modo protegido: primero Tor, y solo después cualquier conexión. Sin
   // Firebase: el aviso push lo entrega Google y vería la IP real.
@@ -59,8 +63,6 @@ class NudgeApp extends StatefulWidget {
 }
 
 class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
-  ThemeMode _themeMode = ThemeMode.dark;
-
   @override
   void initState() {
     super.initState();
@@ -89,11 +91,7 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
     }
   }
 
-  void _toggleTheme() {
-    setState(() {
-      _themeMode = _themeMode == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark;
-    });
-  }
+  void _toggleTheme() => AppearanceController.instance.toggleBrightness();
 
   @override
   Widget build(BuildContext context) {
@@ -101,12 +99,23 @@ class _NudgeAppState extends State<NudgeApp> with WidgetsBindingObserver {
     // Sesión abierta con contraseña pero sin el código de 2FA todavía.
     final needsCode = hasSession && TwoFactorService.instance.needsCode;
 
+    // El tema global es siempre uno de los integrados (Aero '09 o E-Ink).
+    // Los temas personalizados y de contactos solo se aplican dentro del chat
+    // y de Nudge Space, nunca aquí.
+    final appearance = AppearanceController.instance;
+    return ListenableBuilder(
+      listenable: appearance,
+      builder: (context, _) => _buildApp(context, appearance, hasSession, needsCode),
+    );
+  }
+
+  Widget _buildApp(BuildContext context, AppearanceController appearance, bool hasSession, bool needsCode) {
     return MaterialApp(
       title: 'Nudge',
       debugShowCheckedModeBanner: false,
-      themeMode: _themeMode,
-      theme: NudgeTheme.light,
-      darkTheme: NudgeTheme.dark,
+      themeMode: appearance.themeMode,
+      theme: appearance.themeData,
+      darkTheme: appearance.themeData,
       // El candado va encima de todo, también de los diálogos abiertos.
       builder: (context, child) => ListenableBuilder(
         listenable: AppLockService.instance,

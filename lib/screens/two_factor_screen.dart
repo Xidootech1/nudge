@@ -81,7 +81,7 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.verified_user_rounded, size: 48, color: NudgeTheme.accent),
+                  Icon(Icons.verified_user_rounded, size: 48, color: Theme.of(context).colorScheme.primary),
                   const SizedBox(height: 16),
                   const Text(
                     'Escribe el código de 6 dígitos de tu app de autenticación (Aegis, Google Authenticator…).',
@@ -104,7 +104,7 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
                   if (_error != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 12),
-                      child: Text(_error!, textAlign: TextAlign.center, style: const TextStyle(color: Colors.redAccent)),
+                      child: Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: Theme.of(context).colorScheme.error)),
                     ),
                   const SizedBox(height: 16),
                   FilledButton(
@@ -115,10 +115,10 @@ class _TwoFactorScreenState extends State<TwoFactorScreen> {
                   ),
                   TextButton(onPressed: _cancel, child: const Text('Cancelar y cerrar sesión')),
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '¿Perdiste la app de autenticación? Agrega de nuevo la clave de respaldo que guardaste al activarla.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: Color(0xFF8A8D96)),
+                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ),
                 ],
               ),

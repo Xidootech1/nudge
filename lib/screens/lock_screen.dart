@@ -135,7 +135,7 @@ class _LockScreenState extends State<LockScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.lock_rounded, size: 48, color: NudgeTheme.accent),
+                  Icon(Icons.lock_rounded, size: 48, color: Theme.of(context).colorScheme.primary),
                   const SizedBox(height: 12),
                   Text(
                     'Nudge está bloqueado',
@@ -166,7 +166,7 @@ class _LockScreenState extends State<LockScreen> {
                     Text(
                       'Demasiados intentos. Espera ${_format(wait)}.',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.redAccent),
+                      style: TextStyle(color: Theme.of(context).colorScheme.error),
                     )
                   else if (isPin) ...[
                     Row(
@@ -207,7 +207,7 @@ class _LockScreenState extends State<LockScreen> {
                       child: Text(
                         _error!,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.redAccent),
+                        style: TextStyle(color: Theme.of(context).colorScheme.error),
                       ),
                     ),
                   const SizedBox(height: 16),

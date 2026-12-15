@@ -77,15 +77,113 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # Tipografía incluida (licencia OFL en assets/fonts/OFL.txt): sin descargas.
+  # Temas, sonidos y tipografías incluidos: todo local, nada se descarga.
+  # Fuentes SIL OFL-1.1 (cada familia con su OFL.txt, registrado en
+  # LicenseRegistry al arrancar). Prohibido google_fonts u otro cargador de red.
+  assets:
+    - assets/themes/theme.tokens.json
+    - assets/audio/
+    - assets/fonts/ibm_plex_mono/OFL.txt
+    - assets/fonts/inter/OFL.txt
+    - assets/fonts/exo2/OFL.txt
+    - assets/fonts/nunito/OFL.txt
+    - assets/fonts/literata/OFL.txt
+    - assets/fonts/atkinson/OFL.txt
+    - assets/fonts/syne/OFL.txt
+    - assets/fonts/silkscreen/OFL.txt
+    - assets/fonts/fraunces/OFL.txt
+    - assets/fonts/pirata_one/OFL.txt
+
   fonts:
+    # Sistema y seguridad (IBMPlexMono es inmutable en códigos y llaves).
     - family: IBMPlexMono
       fonts:
-        - asset: assets/fonts/IBMPlexMono-Regular.ttf
-        - asset: assets/fonts/IBMPlexMono-SemiBold.ttf
+        - asset: assets/fonts/ibm_plex_mono/IBMPlexMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/ibm_plex_mono/IBMPlexMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/ibm_plex_mono/IBMPlexMono-SemiBold.ttf
           weight: 600
-        - asset: assets/fonts/IBMPlexMono-Bold.ttf
+        - asset: assets/fonts/ibm_plex_mono/IBMPlexMono-Bold.ttf
           weight: 700
+
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/inter/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/inter/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/inter/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/inter/Inter-Bold.ttf
+          weight: 700
+
+    # Aero '09
+    - family: Exo2
+      fonts:
+        - asset: assets/fonts/exo2/Exo2-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/exo2/Exo2-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/exo2/Exo2-Bold.ttf
+          weight: 700
+
+    - family: Nunito
+      fonts:
+        - asset: assets/fonts/nunito/Nunito-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/nunito/Nunito-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/nunito/Nunito-Bold.ttf
+          weight: 700
+
+    # E-Ink Paper
+    - family: Literata
+      fonts:
+        - asset: assets/fonts/literata/Literata-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/literata/Literata-Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/literata/Literata-SemiBold.ttf
+          weight: 600
+
+    - family: AtkinsonHyperlegible
+      fonts:
+        - asset: assets/fonts/atkinson/AtkinsonHyperlegible-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/atkinson/AtkinsonHyperlegible-Bold.ttf
+          weight: 700
+
+    # Nudge Space
+    - family: Syne
+      fonts:
+        - asset: assets/fonts/syne/Syne-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/syne/Syne-ExtraBold.ttf
+          weight: 800
+
+    - family: Silkscreen
+      fonts:
+        - asset: assets/fonts/silkscreen/Silkscreen-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/silkscreen/Silkscreen-Bold.ttf
+          weight: 700
+
+    - family: Fraunces
+      fonts:
+        - asset: assets/fonts/fraunces/Fraunces-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/fraunces/Fraunces-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/fraunces/Fraunces-Italic.ttf
+          weight: 400
+          style: italic
+
+    - family: PirataOne
+      fonts:
+        - asset: assets/fonts/pirata_one/PirataOne-Regular.ttf
+          weight: 400
 
   # To add assets to your application, add an assets section, like this:
   # assets:

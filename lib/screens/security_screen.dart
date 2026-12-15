@@ -123,7 +123,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
               if (error != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: Text(error!, style: const TextStyle(color: Colors.redAccent)),
+                  child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
                 ),
               const Padding(
                 padding: EdgeInsets.only(top: 8),
@@ -254,7 +254,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   maxLength: 6,
                   decoration: const InputDecoration(counterText: '', hintText: '000000'),
                 ),
-                if (error != null) Text(error!, style: const TextStyle(color: Colors.redAccent)),
+                if (error != null) Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
               ],
             ),
           ),
@@ -404,8 +404,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
               ),
             ),
             ListTile(
-              leading: const Icon(Icons.no_encryption_gmailerrorred_outlined, color: Colors.redAccent),
-              title: const Text('Quitar candado', style: TextStyle(color: Colors.redAccent)),
+              leading: Icon(Icons.no_encryption_gmailerrorred_outlined, color: Theme.of(context).colorScheme.error),
+              title: Text('Quitar candado', style: TextStyle(color: Theme.of(context).colorScheme.error)),
               onTap: _disableLock,
             ),
           ],

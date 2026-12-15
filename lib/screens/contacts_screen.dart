@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../core/appearance_controller.dart';
+import '../core/nudge_theme_engine.dart';
 import '../core/theme.dart';
 import '../services/backup_service.dart';
 import '../services/push_service.dart';
@@ -280,7 +282,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.flag_outlined, color: Colors.redAccent),
+              leading: Icon(Icons.flag_outlined, color: Theme.of(context).colorScheme.error),
               title: Text('Reportar a @${peer.username}'),
               onTap: () {
                 Navigator.pop(ctx);
@@ -348,6 +350,70 @@ class _ContactsScreenState extends State<ContactsScreen> {
     }
   }
 
+  String _appearanceSummary() {
+    final a = AppearanceController.instance;
+    return a.base == NudgeBaseTheme.eInkPaper
+        ? '${a.base.label} · ${a.eInkMode.label}'
+        : '${a.base.label} · ${a.aeroBrightness == Brightness.dark ? 'oscuro' : 'claro'}';
+  }
+
+  /// Apariencia (S26, primera parte): los dos temas integrados y el
+  /// alternador rápido de E-Ink. El Estudio completo llega en la Fase 3.
+  Future<void> _showAppearance() async {
+    final a = AppearanceController.instance;
+    await showModalBottomSheet(
+      context: context,
+      builder: (ctx) => ListenableBuilder(
+        listenable: a,
+        builder: (ctx, _) {
+          Widget option(String title, String subtitle, bool selected, Future<void> Function() onTap) => ListTile(
+                leading: Icon(selected ? Icons.radio_button_checked : Icons.radio_button_off,
+                    color: selected ? Theme.of(ctx).colorScheme.primary : null),
+                title: Text(title),
+                subtitle: Text(subtitle),
+                onTap: onTap,
+              );
+          final aero = a.base == NudgeBaseTheme.aero09;
+          final eInk = a.base == NudgeBaseTheme.eInkPaper;
+          return SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  option("Aero '09 oscuro", 'Vidrio pulido, halos de presencia', aero && a.aeroBrightness == Brightness.dark,
+                      () => a.useAero(Brightness.dark)),
+                  option("Aero '09 claro", 'Vidrio pulido sobre cielo claro', aero && a.aeroBrightness == Brightness.light,
+                      () => a.useAero(Brightness.light)),
+                  const Divider(indent: NudgeLayout.listDividerIndent),
+                  for (final m in EInkMode.values)
+                    option('E-Ink Paper · ${m.label}', 'Lectura mate, sin fondos ni GIFs', eInk && a.eInkMode == m,
+                        () => a.useEInk(m)),
+                  const Divider(indent: NudgeLayout.listDividerIndent),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.chrome_reader_mode_outlined),
+                    title: const Text('Modo Lectura'),
+                    subtitle: const Text('Tipografía legible y sin animaciones'),
+                    value: a.readingMode,
+                    onChanged: a.setReadingMode,
+                  ),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.style_outlined),
+                    title: const Text('Mostrar diseños de contactos'),
+                    subtitle: const Text('Se puede cambiar en cada chat'),
+                    value: a.showContactDesigns,
+                    onChanged: a.setShowContactDesigns,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
   Future<void> _showPrivacySettings() async {
     await showModalBottomSheet(
       context: context,
@@ -358,11 +424,12 @@ class _ContactsScreenState extends State<ContactsScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
-                leading: const Icon(Icons.brightness_6_outlined),
-                title: const Text('Cambiar tema claro / oscuro'),
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('Apariencia y temas'),
+                subtitle: Text(_appearanceSummary()),
                 onTap: () {
                   Navigator.pop(ctx);
-                  widget.onToggleTheme();
+                  _showAppearance();
                 },
               ),
               ListTile(
@@ -403,10 +470,10 @@ class _ContactsScreenState extends State<ContactsScreen> {
               ),
               const Divider(),
               ListTile(
-                leading: const Icon(Icons.delete_forever, color: Colors.redAccent),
-                title: const Text(
+                leading: Icon(Icons.delete_forever, color: Theme.of(context).colorScheme.error),
+                title: Text(
                   'Eliminar cuenta definitivamente',
-                  style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error, fontWeight: FontWeight.w600),
                 ),
                 subtitle: const Text(
                   'Borra tu perfil, llaves y mensajes locales de forma irreversible',
@@ -681,7 +748,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
             child: const Text('Cancelar'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error, foregroundColor: Theme.of(context).colorScheme.onError),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Sí, borrar todo'),
           ),
@@ -746,7 +813,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                       'SOLICITUDES PENDIENTES (${incoming.length})',
                       style: TextStyle(fontFamily: NudgeTheme.mono, 
                         fontSize: 11,
-                        color: const Color(0xFF8A8D96),
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -769,7 +836,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                     'CONTACTOS (${active.length})',
                     style: TextStyle(fontFamily: NudgeTheme.mono, 
                       fontSize: 11,
-                      color: const Color(0xFF8A8D96),
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -778,7 +845,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 40),
                       child: Column(
                         children: [
-                          const Icon(Icons.people_outline, size: 44, color: Color(0xFF8A8D96)),
+                          Icon(Icons.people_outline, size: 44, color: Theme.of(context).colorScheme.onSurfaceVariant),
                           const SizedBox(height: 10),
                           const Text('Aún no tienes contactos agregados.'),
                           const SizedBox(height: 8),
@@ -802,10 +869,10 @@ class _ContactsScreenState extends State<ContactsScreen> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF16181D) : Colors.white,
+        color: Theme.of(context).colorScheme.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: me.status.color.withValues(alpha: 0.6),
+          color: me.status.colorOf(context).withValues(alpha: 0.6),
           width: 1.5,
         ),
       ),
@@ -816,9 +883,9 @@ class _ContactsScreenState extends State<ContactsScreen> {
             height: 52,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: me.status.color, width: 2.5),
+              border: Border.all(color: me.status.colorOf(context), width: 2.5),
             ),
-            child: Icon(Icons.person_rounded, color: me.status.color, size: 28),
+            child: Icon(Icons.person_rounded, color: me.status.colorOf(context), size: 28),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -860,7 +927,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(
-                          color: me.status.color.withValues(alpha: 0.15),
+                          color: me.status.colorOf(context).withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -868,7 +935,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
-                            color: me.status.color,
+                            color: me.status.colorOf(context),
                           ),
                         ),
                       ),
@@ -882,7 +949,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                     me.subnick.isEmpty ? '+ Toca para poner un subnick...' : me.subnick,
                     style: TextStyle(
                       fontSize: 12,
-                      color: const Color(0xFF8A8D96),
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                       fontStyle: me.subnick.isEmpty ? FontStyle.italic : FontStyle.normal,
                     ),
                   ),
@@ -916,7 +983,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
           height: 46,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: peer.status.color, width: 2.2),
+            border: Border.all(color: peer.status.colorOf(context), width: 2.2),
           ),
           child: Center(
             child: Text(
@@ -924,7 +991,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
               style: TextStyle(
                 fontWeight: FontWeight.bold,
                 fontSize: 18,
-                color: peer.status.color,
+                color: peer.status.colorOf(context),
               ),
             ),
           ),
@@ -939,8 +1006,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: unread > 0
-              ? const TextStyle(
-                  color: NudgeTheme.accent,
+              ? TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
                   fontWeight: FontWeight.w600,
                 )
               : null,
@@ -952,13 +1019,13 @@ class _ContactsScreenState extends State<ContactsScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: NudgeTheme.accent,
+                  color: Theme.of(context).colorScheme.primary,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
                   '$unread',
-                  style: const TextStyle(
-                    color: Color(0xFF0C0D10),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onPrimary,
                     fontWeight: FontWeight.w800,
                     fontSize: 12,
                   ),

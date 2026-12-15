@@ -1,15 +1,38 @@
 import 'package:flutter/material.dart';
 
+import 'nudge_theme_engine.dart';
+
+/// Los 4 estados fijos. `dbValue` es lo que guarda Supabase y no cambia.
+/// Color y forma vienen de `presenceStatuses` en `theme.tokens.json`: el
+/// estado se distingue siempre por las dos cosas (también en blanco y negro).
 enum NudgeStatus {
-  available('available', 'Disponible', Color(0xFF2EE66B)),
-  busy('busy', 'En lo mío', Color(0xFFFFB020)),
-  urgent('urgent', 'Solo urgencias', Color(0xFFFF3B5C)),
-  invisible('invisible', 'Invisible', Color(0xFF8A8D96));
+  available('available', 'disponible', 'Disponible', Color(0xFF27D16B), Color(0xFF127A3C), PresenceShape.circleFilled),
+  busy('busy', 'en_lo_mio', 'En lo mío', Color(0xFFF4B400), Color(0xFF9A6B00), PresenceShape.clockHalf),
+  urgent('urgent', 'solo_urgencias', 'Solo urgencias', Color(0xFFF04848), Color(0xFFC62828), PresenceShape.squareBar),
+  invisible('invisible', 'invisible', 'Invisible', Color(0xFF8E9BAA), Color(0xFF6B7785), PresenceShape.ringDashed);
 
   final String dbValue;
+
+  /// Clave en `presenceStatuses` de los tokens.
+  final String tokenKey;
   final String label;
+
+  /// Sobre superficies oscuras.
   final Color color;
-  const NudgeStatus(this.dbValue, this.label, this.color);
+
+  /// Sobre superficies claras (contraste ≥ 3:1).
+  final Color colorOnLight;
+  final PresenceShape shape;
+
+  const NudgeStatus(this.dbValue, this.tokenKey, this.label, this.color, this.colorOnLight, this.shape);
+
+  /// Color legible con el tema activo. En E-Ink es el color del texto: la
+  /// forma lleva el significado y se apagan los colores saturados.
+  Color colorOf(BuildContext context) {
+    final ext = NudgeThemeExt.of(context);
+    if (ext.monochromePresence) return ext.palette.text;
+    return Theme.of(context).brightness == Brightness.dark ? color : colorOnLight;
+  }
 
   static NudgeStatus fromDb(String? value) {
     return NudgeStatus.values.firstWhere(
@@ -26,63 +49,18 @@ String initialOf(String name) {
   return chars.isEmpty ? '?' : chars.first.toUpperCase();
 }
 
+/// Entrada corta a los temas integrados. Solo existen Aero '09 (oscuro y
+/// claro) y E-Ink Paper; el detalle está en `nudge_theme_engine.dart`.
 class NudgeTheme {
-  static const accent = Color(0xFF00D4FF);
+  NudgeTheme._();
 
-  /// Tipografía incluida en la app (assets/fonts): no se descarga de Google.
+  /// Acento de marca para piezas fijas (candado, arranque de Tor). Dentro de
+  /// pantallas normales usar `Theme.of(context).colorScheme.primary`.
+  static const accent = Color(0xFF39B8FF);
+
+  /// Tipografía de seguridad (códigos, llaves, números): siempre IBM Plex Mono.
   static const mono = 'IBMPlexMono';
 
-  static ThemeData get light => ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.light,
-        scaffoldBackgroundColor: const Color(0xFFF4F3EF),
-        colorScheme: const ColorScheme.light(
-          primary: Color(0xFF121214),
-          secondary: accent,
-          surface: Color(0xFFFFFFFF),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: const Color(0xFFFFFFFF),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFFE2E2E6)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFFE2E2E6)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFF121214), width: 1.5),
-          ),
-        ),
-      );
-
-  static ThemeData get dark => ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF0C0D10),
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFFF4F4F4),
-          secondary: accent,
-          surface: Color(0xFF16181D),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: const Color(0xFF16181D),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFF26262A)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Color(0xFF26262A)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: accent, width: 1.5),
-          ),
-        ),
-      );
+  static ThemeData get light => NudgeThemeEngine.build(NudgePalettes.aeroLight);
+  static ThemeData get dark => NudgeThemeEngine.build(NudgePalettes.aeroDark);
 }

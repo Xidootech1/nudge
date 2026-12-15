@@ -467,7 +467,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
           for (final e in _timerOptions.entries)
             ListTile(
               leading: Icon(e.key == _chatTimer ? Icons.radio_button_checked : Icons.radio_button_off,
-                  color: e.key == _chatTimer ? NudgeTheme.accent : null),
+                  color: e.key == _chatTimer ? Theme.of(context).colorScheme.primary : null),
               title: Text(e.value),
               onTap: () => Navigator.pop(ctx, e.key ?? 0),
             ),
@@ -490,7 +490,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
           children: [
             if (canBoth)
               ListTile(
-                leading: const Icon(Icons.delete_sweep_outlined, color: Colors.redAccent),
+                leading: Icon(Icons.delete_sweep_outlined, color: Theme.of(context).colorScheme.error),
                 title: const Text('Borrar para ambos'),
                 onTap: () => Navigator.pop(ctx, 'both'),
               ),
@@ -594,14 +594,14 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                 height: 38,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: peer.status.color, width: 2),
+                  border: Border.all(color: peer.status.colorOf(context), width: 2),
                 ),
                 child: Center(
                   child: Text(
                     initialOf(peer.displayName),
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
-                      color: peer.status.color,
+                      color: peer.status.colorOf(context),
                     ),
                   ),
                 ),
@@ -618,7 +618,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                     ),
                     Text(
                       peer.subnick.isNotEmpty ? peer.subnick : peer.status.label,
-                      style: TextStyle(fontSize: 11, color: peer.status.color),
+                      style: TextStyle(fontSize: 11, color: peer.status.colorOf(context)),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -630,7 +630,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
             IconButton(
               tooltip: 'Mensajes temporales',
               icon: Icon(_chatTimer == null ? Icons.timer_off_outlined : Icons.timer_outlined,
-                  color: _chatTimer == null ? null : NudgeTheme.accent),
+                  color: _chatTimer == null ? null : Theme.of(context).colorScheme.primary),
               onPressed: _chooseTimer,
             ),
             PopupMenuButton<String>(
@@ -1004,7 +1004,7 @@ class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
                             color: c,
                             shape: BoxShape.circle,
                             border: Border.all(
-                              color: active ? NudgeTheme.accent : Colors.grey.withValues(alpha: 0.4),
+                              color: active ? Theme.of(context).colorScheme.primary : Colors.grey.withValues(alpha: 0.4),
                               width: active ? 3 : 1,
                             ),
                           ),
