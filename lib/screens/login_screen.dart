@@ -11,6 +11,7 @@ import '../services/two_factor_service.dart';
 import '../services/device_service.dart';
 import '../services/signal/signal_service.dart' show SignalService;
 import 'two_factor_screen.dart';
+import 'verify_email_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   final VoidCallback onToggleTheme;
@@ -76,10 +77,17 @@ class _LoginScreenState extends State<LoginScreen> {
         final res = await supabase.auth.signUp(email: email, password: password);
         if (res.user == null) throw Exception('No se pudo crear la cuenta.');
         if (res.session == null) {
-          // El perfil se crea al entrar por primera vez, con este @usuario.
+          // Hay que confirmar el correo con el código. Si se sale sin hacerlo,
+          // el perfil se crea al entrar por primera vez, con este @usuario.
           await ChatService.instance.rememberPendingUsername(username);
-          _showMsg('Revisa tu correo para confirmar la cuenta antes de entrar.');
-          return;
+          if (!mounted) return;
+          final verified = await Navigator.of(context).push<bool>(
+            MaterialPageRoute(builder: (_) => VerifyEmailScreen(email: email), fullscreenDialog: true),
+          );
+          if (verified != true) {
+            _showMsg('Tu cuenta está creada, pero falta confirmar el correo. Al iniciar sesión te pediremos el código.');
+            return;
+          }
         }
 
         await DeviceService.instance.ensureRegistered();
@@ -89,10 +97,24 @@ class _LoginScreenState extends State<LoginScreen> {
           status: _selectedStatus,
         );
       } else {
-        final res = await supabase.auth.signInWithPassword(
-          email: email,
-          password: password,
-        );
+        final AuthResponse res;
+        try {
+          res = await supabase.auth.signInWithPassword(email: email, password: password);
+        } on AuthException catch (e) {
+          if (e.code != 'email_not_confirmed') rethrow;
+          // Se creó la cuenta pero no se confirmó el correo: código nuevo y se reintenta.
+          if (!mounted) return;
+          final verified = await Navigator.of(context).push<bool>(
+            MaterialPageRoute(
+              builder: (_) => VerifyEmailScreen(email: email, sendOnOpen: true),
+              fullscreenDialog: true,
+            ),
+          );
+          if (verified != true) return;
+          if (mounted) setState(() => _loading = false);
+          await _submit();
+          return;
+        }
         if (res.user == null) throw Exception('Credenciales inválidas.');
 
         // Con verificación en dos pasos, nada se abre sin el código.
