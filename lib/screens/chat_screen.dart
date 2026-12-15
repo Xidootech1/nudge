@@ -13,6 +13,7 @@ import '../services/local_db_service.dart';
 import '../services/photo_service.dart';
 import 'camera_screen.dart';
 import '../services/app_lock_service.dart';
+import '../widgets/security_widgets.dart';
 
 class DrawingStroke {
   final List<Offset> points;
@@ -107,100 +108,24 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     if (mounted && changed) setState(() => _identityChanged = true);
   }
 
-  String _formatSafetyNumber(String digits) {
-    final clean = digits.replaceAll(RegExp(r'\D'), '');
-    final groups = <String>[
-      for (var i = 0; i < clean.length; i += 5) clean.substring(i, math.min(i + 5, clean.length)),
-    ];
-    final rows = <String>[
-      for (var i = 0; i < groups.length; i += 4)
-        groups.sublist(i, math.min(i + 4, groups.length)).join('  '),
-    ];
-    return rows.join('\n');
-  }
-
   Future<void> _showSafetyNumber() async {
     final number = await _chat.safetyNumber(widget.peer.id);
     if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Número de seguridad'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              number == null
-                  ? 'Envía o recibe un mensaje primero para crear la sesión cifrada.'
-                  : 'Compáralo en persona con ${widget.peer.displayName}. Si los dos ven '
-                      'los mismos números, nadie está interceptando su conversación.',
-            ),
-            if (number != null) ...[
-              const SizedBox(height: 16),
-              SelectableText(
-                _formatSafetyNumber(number),
-                style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ],
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cerrar')),
-        ],
-      ),
-    );
+    await SafetyNumberDialog.show(context, peerName: widget.peer.displayName, number: number);
   }
 
   Future<void> _acceptNewIdentity() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('¿Confiar en la nueva llave?'),
-        content: Text(
-          'Lo normal es que ${widget.peer.displayName} haya reinstalado Nudge o cambiado '
-          'de teléfono. Si tienes dudas, pregúntale por otro medio antes de aceptar.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Todavía no')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Aceptar')),
-        ],
-      ),
-    );
-    if (ok != true) return;
+    final ok = await confirmNewIdentity(context, peerName: widget.peer.displayName);
+    if (!ok) return;
     await _chat.acceptIdentityChange(widget.peer.id);
     if (mounted) setState(() => _identityChanged = false);
   }
 
   Widget _buildIdentityBanner() {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.orange.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.orange.withValues(alpha: 0.5)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'El número de seguridad de ${widget.peer.displayName} cambió. '
-            'Sus mensajes nuevos esperarán hasta que lo aceptes.',
-          ),
-          Align(
-            alignment: Alignment.centerRight,
-            child: Wrap(
-              spacing: 8,
-              children: [
-                TextButton(onPressed: _showSafetyNumber, child: const Text('Ver número')),
-                FilledButton.tonal(onPressed: _acceptNewIdentity, child: const Text('Aceptar')),
-              ],
-            ),
-          ),
-        ],
-      ),
+    return IdentityChangedBanner(
+      peerName: widget.peer.displayName,
+      onShowNumber: _showSafetyNumber,
+      onAccept: _acceptNewIdentity,
     );
   }
 
