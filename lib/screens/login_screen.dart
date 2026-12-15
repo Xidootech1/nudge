@@ -176,7 +176,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     style: TextStyle(fontFamily: NudgeTheme.mono, 
                       fontSize: 12,
                       letterSpacing: 1.5,
-                      color: const Color(0xFF8A8D96),
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
                   ),
                   Row(
@@ -206,7 +206,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   height: 88,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(22),
-                    color: isDark ? const Color(0xFF16181D) : Colors.white,
+                    color: Theme.of(context).colorScheme.surface,
                     border: Border.all(color: statusColor, width: 3),
                     boxShadow: [
                       BoxShadow(

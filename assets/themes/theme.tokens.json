@@ -1,0 +1,414 @@
+{
+  "meta": {
+    "app": "Nudge",
+    "version": "2.0.0",
+    "license": "AGPL-3.0-only",
+    "offlineOnly": true,
+    "allowExternalUrls": false,
+    "builtInThemes": [
+      "aero_09",
+      "e_ink_paper"
+    ]
+  },
+  "layout": {
+    "gridUnit": {
+      "$value": "8px",
+      "$type": "dimension"
+    },
+    "iconSize": {
+      "$value": "24px",
+      "$type": "dimension"
+    },
+    "iconStroke": {
+      "$value": "1.75px",
+      "$type": "dimension"
+    },
+    "touchTargetMin": {
+      "$value": "48px",
+      "$type": "dimension"
+    },
+    "listDividerIndent": {
+      "$value": "56px",
+      "$type": "dimension"
+    },
+    "sheetDragHandleWidth": {
+      "$value": "32px",
+      "$type": "dimension"
+    },
+    "sheetDragHandleHeight": {
+      "$value": "4px",
+      "$type": "dimension"
+    },
+    "radius": {
+      "cardOuter": {
+        "$value": "20px",
+        "$type": "dimension"
+      },
+      "cardPadding": {
+        "$value": "8px",
+        "$type": "dimension"
+      },
+      "cardInnerConcentric": {
+        "$value": "12px",
+        "$type": "dimension"
+      },
+      "bubble": {
+        "$value": "18px",
+        "$type": "dimension"
+      },
+      "pill": {
+        "$value": "999px",
+        "$type": "dimension"
+      }
+    }
+  },
+  "securityShield": {
+    "immutable": true,
+    "lockScreenOpaqueAlpha": 255,
+    "securityMonoFont": "IBMPlexMono",
+    "protectedTargets": [
+      "S23_lock_screen",
+      "S24_pin_setup",
+      "D10_security_number",
+      "D11_key_changed_dialog",
+      "key_changed_banner",
+      "new_device_warning",
+      "2fa_codes",
+      "danger_actions"
+    ]
+  },
+  "presenceStatuses": {
+    "disponible": {
+      "label": "Disponible",
+      "color": {
+        "$value": "#27D16B",
+        "$type": "color"
+      },
+      "eInkShape": "circle_filled",
+      "colorOnLight": {
+        "$value": "#127A3C",
+        "$type": "color"
+      },
+      "dbValue": "available"
+    },
+    "en_lo_mio": {
+      "label": "En lo mío",
+      "color": {
+        "$value": "#F4B400",
+        "$type": "color"
+      },
+      "eInkShape": "clock_half",
+      "colorOnLight": {
+        "$value": "#9A6B00",
+        "$type": "color"
+      },
+      "dbValue": "busy"
+    },
+    "solo_urgencias": {
+      "label": "Solo urgencias",
+      "color": {
+        "$value": "#F04848",
+        "$type": "color"
+      },
+      "eInkShape": "square_bar",
+      "colorOnLight": {
+        "$value": "#C62828",
+        "$type": "color"
+      },
+      "dbValue": "urgent"
+    },
+    "invisible": {
+      "label": "Invisible",
+      "color": {
+        "$value": "#8E9BAA",
+        "$type": "color"
+      },
+      "eInkShape": "ring_dashed",
+      "colorOnLight": {
+        "$value": "#6B7785",
+        "$type": "color"
+      },
+      "dbValue": "invisible"
+    },
+    "$note": "color = superficies oscuras; colorOnLight = superficies claras (WCAG 3:1). En E-Ink la forma se dibuja con el color text del modo."
+  },
+  "themes": {
+    "aero_09": {
+      "displayName": "Aero '09",
+      "material": "liquid_glass",
+      "fonts": {
+        "display": "Exo2",
+        "body": "Nunito",
+        "ui": "Inter",
+        "mono": "IBMPlexMono"
+      },
+      "color": {
+        "dark": {
+          "bg": {
+            "$value": "#07131E",
+            "$type": "color"
+          },
+          "surface": {
+            "$value": "#0F2436",
+            "$type": "color"
+          },
+          "surfaceGlass": {
+            "$value": "rgba(22, 54, 80, 0.56)",
+            "$type": "color"
+          },
+          "borderSpecular": {
+            "$value": "rgba(182, 232, 255, 0.34)",
+            "$type": "color"
+          },
+          "primary": {
+            "$value": "#39B8FF",
+            "$type": "color"
+          },
+          "onPrimary": {
+            "$value": "#041624",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#5CE6A0",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#042014",
+            "$type": "color"
+          },
+          "text": {
+            "$value": "#F0F8FF",
+            "$type": "color"
+          },
+          "textMuted": {
+            "$value": "#A9C4D9",
+            "$type": "color"
+          },
+          "danger": {
+            "$value": "#FF5A65",
+            "$type": "color"
+          },
+          "onDanger": {
+            "$value": "#2A0306",
+            "$type": "color"
+          }
+        },
+        "light": {
+          "bg": {
+            "$value": "#EAF5FC",
+            "$type": "color"
+          },
+          "surface": {
+            "$value": "#FFFFFF",
+            "$type": "color"
+          },
+          "surfaceGlass": {
+            "$value": "rgba(255, 255, 255, 0.72)",
+            "$type": "color"
+          },
+          "borderSpecular": {
+            "$value": "rgba(255, 255, 255, 0.92)",
+            "$type": "color"
+          },
+          "primary": {
+            "$value": "#0069B4",
+            "$type": "color"
+          },
+          "onPrimary": {
+            "$value": "#FFFFFF",
+            "$type": "color"
+          },
+          "accent": {
+            "$value": "#0D7A4B",
+            "$type": "color"
+          },
+          "onAccent": {
+            "$value": "#FFFFFF",
+            "$type": "color"
+          },
+          "text": {
+            "$value": "#0B2235",
+            "$type": "color"
+          },
+          "textMuted": {
+            "$value": "#45627A",
+            "$type": "color"
+          },
+          "danger": {
+            "$value": "#C62828",
+            "$type": "color"
+          },
+          "onDanger": {
+            "$value": "#FFFFFF",
+            "$type": "color"
+          }
+        }
+      }
+    },
+    "e_ink_paper": {
+      "displayName": "E-Ink Paper",
+      "material": "matte_paper",
+      "suppressWallpapersAndGifs": true,
+      "fonts": {
+        "display": "Literata",
+        "body": "Literata",
+        "ui": "AtkinsonHyperlegible",
+        "mono": "IBMPlexMono"
+      },
+      "modes": {
+        "ink_bw": {
+          "bg": {
+            "$value": "#F2F0EA",
+            "$type": "color"
+          },
+          "surface": {
+            "$value": "#EAE7DF",
+            "$type": "color"
+          },
+          "text": {
+            "$value": "#111111",
+            "$type": "color"
+          },
+          "textMuted": {
+            "$value": "#4A4A46",
+            "$type": "color"
+          },
+          "border": {
+            "$value": "#1A1A1A",
+            "$type": "color"
+          },
+          "primary": {
+            "$value": "#111111",
+            "$type": "color"
+          },
+          "onPrimary": {
+            "$value": "#F2F0EA",
+            "$type": "color"
+          },
+          "danger": {
+            "$value": "#9E1B1B",
+            "$type": "color"
+          },
+          "onDanger": {
+            "$value": "#FFFFFF",
+            "$type": "color"
+          }
+        },
+        "color_paper": {
+          "bg": {
+            "$value": "#F3EFE6",
+            "$type": "color"
+          },
+          "surface": {
+            "$value": "#E9E4D8",
+            "$type": "color"
+          },
+          "text": {
+            "$value": "#1A1D1F",
+            "$type": "color"
+          },
+          "textMuted": {
+            "$value": "#4E5459",
+            "$type": "color"
+          },
+          "border": {
+            "$value": "#6B7278",
+            "$type": "color"
+          },
+          "primary": {
+            "$value": "#2F5D73",
+            "$type": "color"
+          },
+          "onPrimary": {
+            "$value": "#F7F5EE",
+            "$type": "color"
+          },
+          "danger": {
+            "$value": "#9E1B1B",
+            "$type": "color"
+          },
+          "onDanger": {
+            "$value": "#FFFFFF",
+            "$type": "color"
+          }
+        },
+        "night_ink": {
+          "bg": {
+            "$value": "#161614",
+            "$type": "color"
+          },
+          "surface": {
+            "$value": "#20201D",
+            "$type": "color"
+          },
+          "text": {
+            "$value": "#E8E5DC",
+            "$type": "color"
+          },
+          "textMuted": {
+            "$value": "#A9A59A",
+            "$type": "color"
+          },
+          "border": {
+            "$value": "#8A877F",
+            "$type": "color"
+          },
+          "primary": {
+            "$value": "#DFDBD0",
+            "$type": "color"
+          },
+          "onPrimary": {
+            "$value": "#161614",
+            "$type": "color"
+          },
+          "danger": {
+            "$value": "#FF8A80",
+            "$type": "color"
+          },
+          "onDanger": {
+            "$value": "#161614",
+            "$type": "color"
+          }
+        }
+      }
+    }
+  },
+  "customThemeSchema": {
+    "storageRoot": "themes/<theme_id>/",
+    "limits": {
+      "packageTotalE2eeBytes": 1572864,
+      "wallpaperLocalBytes": 1048576,
+      "wallpaperE2eeBytes": 307200,
+      "wallpaperMaxWidth": 1080,
+      "wallpaperMaxHeight": 2400,
+      "gifLocalBytes": 512000,
+      "gifE2eeBytes": 256000,
+      "gifMaxDimension": 512,
+      "maxStickers": 4,
+      "alertSoundBytes": 102400,
+      "alertSoundMaxSeconds": 3,
+      "profileMusicLocalBytes": 3145728,
+      "profileMusicE2eeBytes": 409600,
+      "profileMusicE2eeMaxSeconds": 30,
+      "customFontBytes": 2097152
+    },
+    "defaults": {
+      "musicStartsPaused": true,
+      "stripExifOnImport": true,
+      "wcagAaTextMinRatio": 4.5,
+      "wcagAaUiMinRatio": 3.0
+    },
+    "exampleLocalAssets": {
+      "chatWallpaper": "wallpaper.webp",
+      "profileBanner": "banner.webp",
+      "stickers": [
+        "sticker_1.webp",
+        "sticker_2.gif"
+      ],
+      "nudgeSound": "nudge_alert.ogg",
+      "messageSound": "msg_alert.mp3",
+      "profileMusic": "profile_loop.ogg",
+      "customFontFile": "custom_font.ttf"
+    }
+  }
+}

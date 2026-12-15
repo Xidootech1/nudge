@@ -110,7 +110,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                   style: TextStyle(
                     fontFamily: NudgeTheme.mono,
                     fontSize: 11,
-                    color: const Color(0xFF8A8D96),
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -141,11 +141,11 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
                 ],
                 if (_mode != TorMode.off) ...[
                   const SizedBox(height: 12),
-                  const Text(
+                  Text(
                     'En modo protegido todo va más lento, la app tarda un poco en '
                     'abrir y no hay avisos con la app cerrada: los avisos push '
                     'pasan por Google y verían tu IP.',
-                    style: TextStyle(fontSize: 13, color: Color(0xFF8A8D96)),
+                    style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ),
                 ],
                 const SizedBox(height: 20),

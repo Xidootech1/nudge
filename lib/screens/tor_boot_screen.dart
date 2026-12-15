@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/appearance_controller.dart';
 import '../core/theme.dart';
 import '../main.dart' show startNudge;
 import '../services/tor_connection.dart';
@@ -14,9 +15,9 @@ class TorBootApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: 'Nudge',
         debugShowCheckedModeBanner: false,
-        themeMode: ThemeMode.dark,
-        theme: NudgeTheme.light,
-        darkTheme: NudgeTheme.dark,
+        themeMode: AppearanceController.instance.themeMode,
+        theme: AppearanceController.instance.themeData,
+        darkTheme: AppearanceController.instance.themeData,
         home: const _TorBootScreen(),
       );
 }
@@ -72,7 +73,7 @@ class _TorBootScreenState extends State<_TorBootScreen> {
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Icon(Icons.vpn_lock_rounded, size: 56, color: Color(0xFF8A8D96)),
+              Icon(Icons.vpn_lock_rounded, size: 56, color: Theme.of(context).colorScheme.onSurfaceVariant),
               const SizedBox(height: 18),
               Text(
                 'NUDGE // MODO PROTEGIDO',
@@ -85,11 +86,11 @@ class _TorBootScreenState extends State<_TorBootScreen> {
                 const SizedBox(height: 12),
                 LinearProgressIndicator(value: _progress == 0 ? null : _progress / 100),
                 const SizedBox(height: 16),
-                const Text(
+                Text(
                   'Tu IP queda oculta para Supabase, para nosotros y para quien vigile tu red. '
                   'Puede tardar uno o dos minutos.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13, color: Color(0xFF8A8D96)),
+                  style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant),
                 ),
               ] else ...[
                 Text(error, textAlign: TextAlign.center),
