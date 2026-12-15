@@ -1,24 +1,40 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'space_audio.dart';
 import 'space_exception.dart';
 import 'space_limits.dart';
 
-/// Formatos admitidos dentro de un paquete.
-enum SpaceMediaFormat { png, gif, webp, oggOpus }
+/// Formatos que se reconocen por sus bytes. JPEG y PNG solo se aceptan al
+/// importar (se convierten a WebP); dentro de un paquete van WebP y GIF.
+enum SpaceMediaFormat { png, jpeg, gif, webp, oggOpus, oggVorbis, mp3 }
 
 /// Para qué se usa un archivo del paquete.
-enum SpaceAssetRole { background, sticker, audioLoop, nudgeSound }
+enum SpaceAssetRole { wallpaper, banner, sticker, nudgeSound, messageSound, profileMusic }
 
 extension SpaceAssetRoleInfo on SpaceAssetRole {
-  bool get isImage => this == SpaceAssetRole.background || this == SpaceAssetRole.sticker;
+  bool get isImage => this == SpaceAssetRole.wallpaper || this == SpaceAssetRole.banner || this == SpaceAssetRole.sticker;
 
+  bool get isAlert => this == SpaceAssetRole.nudgeSound || this == SpaceAssetRole.messageSound;
+
+  /// Peso máximo dentro del paquete E2EE.
   int get maxBytes => switch (this) {
-    SpaceAssetRole.background => SpaceLimits.maxBackgroundBytes,
-    SpaceAssetRole.sticker => SpaceLimits.maxStickerBytes,
-    SpaceAssetRole.audioLoop => SpaceLimits.maxAudioLoopBytes,
-    SpaceAssetRole.nudgeSound => SpaceLimits.maxNudgeSoundBytes,
-  };
+        SpaceAssetRole.wallpaper => SpaceLimits.maxWallpaperBytes,
+        SpaceAssetRole.banner => SpaceLimits.maxBannerBytes,
+        SpaceAssetRole.sticker => SpaceLimits.maxStickerBytes,
+        SpaceAssetRole.nudgeSound || SpaceAssetRole.messageSound => SpaceLimits.maxAlertSoundBytes,
+        SpaceAssetRole.profileMusic => SpaceLimits.maxProfileMusicBytes,
+      };
+
+  /// Duración máxima dentro del paquete (solo audio).
+  int get maxDurationMs => isAlert ? SpaceLimits.maxAlertSoundMs : SpaceLimits.maxProfileMusicShareMs;
+
+  /// Extensiones admitidas dentro del paquete.
+  Set<String> get extensions => switch (this) {
+        SpaceAssetRole.wallpaper || SpaceAssetRole.banner => const {'webp'},
+        SpaceAssetRole.sticker => const {'webp', 'gif'},
+        _ => const {'ogg', 'opus', 'mp3'},
+      };
 }
 
 /// Lo que se sabe de un archivo leyendo solo su cabecera (sin decodificarlo).
@@ -27,13 +43,13 @@ class SpaceMediaInfo {
   final int width;
   final int height;
   final int frames;
-  const SpaceMediaInfo(this.format, {this.width = 0, this.height = 0, this.frames = 1});
+  final int durationMs;
+  const SpaceMediaInfo(this.format, {this.width = 0, this.height = 0, this.frames = 1, this.durationMs = 0});
+
+  bool get isAnimated => frames > 1;
 }
 
-const _imageExtensions = {'png': SpaceMediaFormat.png, 'gif': SpaceMediaFormat.gif, 'webp': SpaceMediaFormat.webp};
-const _audioExtensions = {'ogg', 'opus'};
-
-String _extension(String path) {
+String extensionOf(String path) {
   final name = path.split('/').last;
   final dot = name.lastIndexOf('.');
   return dot <= 0 ? '' : name.substring(dot + 1).toLowerCase();
@@ -42,9 +58,8 @@ String _extension(String path) {
 /// Comprueba que la extensión está en la lista blanca y sirve para [role].
 /// Se llama antes de extraer nada.
 void checkExtension(String path, SpaceAssetRole role) {
-  final ext = _extension(path);
-  final ok = role.isImage ? _imageExtensions.containsKey(ext) : _audioExtensions.contains(ext);
-  if (!ok) {
+  final ext = extensionOf(path);
+  if (!role.extensions.contains(ext)) {
     throw SpacePackageException(SpaceRejectReason.unsupportedType, '$path: tipo .$ext no admitido para ${role.name}');
   }
 }
@@ -53,37 +68,98 @@ Never _magic(String path, String why) => throw SpacePackageException(SpaceReject
 
 Never _tooBig(String path, String why) => throw SpacePackageException(SpaceRejectReason.resolution, '$path: $why');
 
-/// Verifica los bytes reales contra la extensión y los límites de [role].
+/// Verifica los bytes reales de un archivo del paquete contra su extensión y
+/// los límites de [role] (dimensiones, cuadros y duración).
 SpaceMediaInfo inspectMedia(String path, Uint8List data, SpaceAssetRole role) {
   checkExtension(path, role);
-  final ext = _extension(path);
+  final ext = extensionOf(path);
   if (!role.isImage) {
-    _checkOggOpus(path, data);
-    return const SpaceMediaInfo(SpaceMediaFormat.oggOpus);
+    final info = _audio(path, data, ext, strict: true);
+    if (info.durationMs > role.maxDurationMs + SpaceLimits.durationToleranceMs) {
+      throw SpacePackageException(
+        SpaceRejectReason.tooLong,
+        '$path: dura ${info.durationMs} ms (máximo ${role.maxDurationMs})',
+      );
+    }
+    return info;
   }
-  final expected = _imageExtensions[ext]!;
-  final info = switch (expected) {
-    SpaceMediaFormat.png => _png(path, data),
-    SpaceMediaFormat.gif => _gif(path, data),
-    SpaceMediaFormat.webp => _webp(path, data),
-    SpaceMediaFormat.oggOpus => throw StateError('inalcanzable'),
+  final info = switch (ext) {
+    'gif' => _gif(path, data),
+    'webp' => _webp(path, data),
+    _ => throw StateError('inalcanzable'),
   };
-  _checkDimensions(path, info, role);
+  // El importador nunca deja metadatos: si llegan, el paquete no es de Nudge.
+  if (ext == 'webp' && webpMetadataChunks(data).isNotEmpty) {
+    _magic(path, 'WebP con metadatos (EXIF, XMP o ICC)');
+  }
+  checkImageLimits(path, info, role);
   return info;
 }
 
-void _checkDimensions(String path, SpaceMediaInfo i, SpaceAssetRole role) {
+/// Reconoce una imagen que el usuario quiere importar (JPEG, PNG, WebP o GIF)
+/// sin decodificarla, para no abrir un archivo hostil ni gigantesco.
+SpaceMediaInfo sniffImportImage(String path, Uint8List d) {
+  final SpaceMediaInfo info;
+  if (_startsWith(d, const [0xFF, 0xD8, 0xFF])) {
+    info = _jpeg(path, d);
+  } else if (_startsWith(d, const [0x89, 0x50, 0x4E, 0x47])) {
+    info = _png(path, d);
+  } else if (_startsWith(d, ascii.encode('GIF8'))) {
+    info = _gif(path, d);
+  } else if (_startsWith(d, ascii.encode('RIFF'))) {
+    info = _webp(path, d);
+  } else {
+    _magic(path, 'no es una imagen JPEG, PNG, WebP ni GIF');
+  }
+  if (info.width <= 0 || info.height <= 0) _tooBig(path, 'dimensiones inválidas');
+  final long = info.width > info.height ? info.width : info.height;
+  if (long > SpaceLimits.maxImportSide || info.width * info.height > SpaceLimits.maxImportPixels) {
+    _tooBig(path, '${info.width} x ${info.height} px es demasiado grande para importar');
+  }
+  if (info.frames > SpaceLimits.maxGifFrames) _tooBig(path, 'más de ${SpaceLimits.maxGifFrames} cuadros');
+  return info;
+}
+
+/// Reconoce un audio que el usuario quiere importar (admite etiquetas, que el
+/// importador quita). Se juzga por el contenido: la extensión de salida la
+/// pone el importador según el códec real.
+SpaceMediaInfo sniffImportAudio(String path, Uint8List d) => _audio(path, d, null, strict: false);
+
+SpaceMediaInfo _audio(String path, Uint8List d, String? ext, {required bool strict}) {
+  final SpaceAudioInfo a;
+  try {
+    a = inspectAudio(d, strict: strict);
+  } on SpaceAudioFormatException catch (e) {
+    _magic(path, e.message);
+  }
+  final ok = switch (ext) {
+    null => true,
+    'opus' => a.codec == SpaceAudioCodec.opus,
+    'ogg' => a.codec == SpaceAudioCodec.opus || a.codec == SpaceAudioCodec.vorbis,
+    'mp3' => a.codec == SpaceAudioCodec.mp3,
+    _ => false,
+  };
+  if (!ok) _magic(path, 'el contenido (${a.codec.name}) no corresponde a .$ext');
+  final format = switch (a.codec) {
+    SpaceAudioCodec.opus => SpaceMediaFormat.oggOpus,
+    SpaceAudioCodec.vorbis => SpaceMediaFormat.oggVorbis,
+    SpaceAudioCodec.mp3 => SpaceMediaFormat.mp3,
+  };
+  return SpaceMediaInfo(format, durationMs: a.durationMs);
+}
+
+void checkImageLimits(String path, SpaceMediaInfo i, SpaceAssetRole role) {
   if (i.width <= 0 || i.height <= 0) _tooBig(path, 'dimensiones ${i.width} x ${i.height} inválidas');
   final long = i.width > i.height ? i.width : i.height;
   final short = i.width > i.height ? i.height : i.width;
-  if (role == SpaceAssetRole.background) {
-    if (long > SpaceLimits.maxBackgroundSide || short > SpaceLimits.maxBackgroundShortSide) {
-      _tooBig(
-        path,
-        '${i.width} x ${i.height} px (máximo '
-        '${SpaceLimits.maxBackgroundShortSide} x ${SpaceLimits.maxBackgroundSide})',
-      );
+  if (role == SpaceAssetRole.wallpaper || role == SpaceAssetRole.banner) {
+    final maxLong = role == SpaceAssetRole.wallpaper ? SpaceLimits.maxWallpaperSide : SpaceLimits.maxBannerSide;
+    final maxShort =
+        role == SpaceAssetRole.wallpaper ? SpaceLimits.maxWallpaperShortSide : SpaceLimits.maxBannerShortSide;
+    if (long > maxLong || short > maxShort) {
+      _tooBig(path, '${i.width} x ${i.height} px (máximo $maxShort x $maxLong)');
     }
+    if (i.frames != 1) _tooBig(path, 'el fondo y la portada no pueden ser animados');
   } else if (long > SpaceLimits.maxStickerSide) {
     _tooBig(path, '${i.width} x ${i.height} px (máximo ${SpaceLimits.maxStickerSide} px por lado)');
   }
@@ -101,6 +177,30 @@ bool _startsWith(Uint8List d, List<int> sig, [int at = 0]) {
     if (d[at + i] != sig[i]) return false;
   }
   return true;
+}
+
+// JPEG: se busca el primer SOF (cabecera de cuadro) para leer las medidas.
+SpaceMediaInfo _jpeg(String path, Uint8List d) {
+  final b = ByteData.sublistView(d);
+  var p = 2;
+  while (p + 4 <= d.length) {
+    if (d[p] != 0xFF) _magic(path, 'JPEG dañado');
+    final marker = d[p + 1];
+    if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0xFF) {
+      p += marker == 0xFF ? 1 : 2;
+      continue;
+    }
+    final len = b.getUint16(p + 2);
+    if (len < 2 || p + 2 + len > d.length) _magic(path, 'JPEG truncado');
+    final isSof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
+    if (isSof) {
+      if (len < 7) _magic(path, 'JPEG con cabecera corta');
+      return SpaceMediaInfo(SpaceMediaFormat.jpeg, height: b.getUint16(p + 5), width: b.getUint16(p + 7));
+    }
+    if (marker == 0xDA) break; // empieza la imagen sin haber visto un SOF
+    p += 2 + len;
+  }
+  _magic(path, 'JPEG sin cabecera de imagen');
 }
 
 // PNG: firma, IHDR primero y, si es APNG, el número de cuadros de acTL.
@@ -213,13 +313,18 @@ SpaceMediaInfo _webp(String path, Uint8List d) {
   }
 }
 
-// Ogg: primera página con BOS y el paquete OpusHead dentro.
-void _checkOggOpus(String path, Uint8List d) {
-  if (!_startsWith(d, ascii.encode('OggS')) || d.length < 28) _magic(path, 'no es un Ogg');
-  if (d[4] != 0 || (d[5] & 0x02) == 0) _magic(path, 'Ogg sin página inicial');
-  final segments = d[26];
-  final start = 27 + segments;
-  if (d.length < start + 19) _magic(path, 'Ogg truncado');
-  if (!_startsWith(d, ascii.encode('OpusHead'), start)) _magic(path, 'el Ogg no es Opus');
-  if ((d[start + 8] & 0xF0) != 0 || d[start + 9] == 0) _magic(path, 'cabecera Opus inválida');
+/// Bloques de metadatos de un WebP (EXIF, XMP, perfil ICC). El importador
+/// nunca los deja; las pruebas lo comprueban con esto.
+Set<String> webpMetadataChunks(Uint8List d) {
+  final found = <String>{};
+  if (!_startsWith(d, ascii.encode('RIFF')) || !_startsWith(d, ascii.encode('WEBP'), 8)) return found;
+  final b = ByteData.sublistView(d);
+  var p = 12;
+  while (p + 8 <= d.length) {
+    final id = String.fromCharCodes(d, p, p + 4);
+    if (id == 'EXIF' || id == 'XMP ' || id == 'ICCP') found.add(id);
+    final len = b.getUint32(p + 4, Endian.little);
+    p += 8 + len + (len & 1);
+  }
+  return found;
 }

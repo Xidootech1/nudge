@@ -112,13 +112,51 @@ class PendingMedia {
   const PendingMedia(this.messageId, this.remotePath, this.keyBase64, this.nonceBase64);
 }
 
+/// Nudge Space de un contacto guardado en la bóveda.
+class PeerSpace {
+  const PeerSpace({
+    required this.peerId,
+    required this.rev,
+    this.hash,
+    this.package,
+    required this.showDesign,
+    this.pending,
+  });
+  final String peerId;
+
+  /// Última rev aceptada (0 = ninguna). Nunca baja: anti-reversión.
+  final int rev;
+  final String? hash;
+  final Uint8List? package;
+
+  /// Interruptor por contacto ("Mostrar su diseño").
+  final bool showDesign;
+
+  /// Paquete anunciado que aún no se descargó.
+  final PendingSpace? pending;
+}
+
+/// Paquete anunciado por Signal, todavía en el bucket.
+class PendingSpace {
+  const PendingSpace(this.peerId, this.rev, this.remotePath, this.keyBase64, this.nonceBase64, this.hash);
+  final String peerId;
+  final int rev;
+  final String remotePath;
+  final String keyBase64;
+  final String nonceBase64;
+  final String hash;
+}
+
 /// Bóveda SQLCipher local. Cada cuenta tiene su propio archivo y su propia
 /// llave, así que otra cuenta en el mismo teléfono no ve tus chats.
 class LocalDbService {
   LocalDbService._();
   static final LocalDbService instance = LocalDbService._();
 
-  static const schemaVersion = 5;
+  static const schemaVersion = 6;
+
+  /// Pedidos de Nudge Space que se hacen o se responden por contacto y día.
+  static const maxSpaceRequestsPerDay = 3;
   static const _legacyDbName = 'nudge_vault.db';
   static const _legacyPassKey = 'nudge_sqlcipher_master_key';
   static const _legacyOwnerKey = 'nudge_signal_owner_v1';
@@ -254,7 +292,17 @@ class LocalDbService {
     await _createSignalTables(db);
     await db.execute('ALTER TABLE signal_identities ADD COLUMN pending_identity BLOB');
     await _addEphemeralColumns(db);
+    await _createPeerSpaces(db);
   }
+
+  /// Versión 6: Nudge Space de cada contacto (paquete validado, rev, si se
+  /// muestra, descarga pendiente y límite de pedidos).
+  static Future<void> _createPeerSpaces(Database db) => db.execute(
+      'CREATE TABLE IF NOT EXISTS peer_spaces (peer_id TEXT PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 0, '
+      'hash TEXT, pkg BLOB, received_at TEXT, show_design INTEGER NOT NULL DEFAULT 1, pending_rev INTEGER, '
+      'pending_path TEXT, pending_key TEXT, pending_nonce TEXT, pending_hash TEXT, asked_rev INTEGER, '
+      'asked_day TEXT, asked_count INTEGER NOT NULL DEFAULT 0, sent_rev INTEGER, sent_day TEXT, '
+      'sent_count INTEGER NOT NULL DEFAULT 0)');
 
   /// Versión 5: mensajes temporales, fotos temporales y "borrar para ambos".
   static Future<void> _addEphemeralColumns(Database db) async {
@@ -298,6 +346,9 @@ class LocalDbService {
     }
     if (oldVersion < 5) {
       await _addEphemeralColumns(db);
+    }
+    if (oldVersion < 6) {
+      await _createPeerSpaces(db);
     }
   }
 
@@ -556,6 +607,136 @@ class LocalDbService {
   Future<void> setChatTimer(String peerId, int? seconds) async {
     await (await database).insert('chat_settings', {'peer_id': peerId, 'expire_secs': seconds},
         conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  // ───────────── Nudge Space de los contactos ─────────────
+
+  Future<void> _ensurePeerSpace(DatabaseExecutor db, String peerId) =>
+      db.insert('peer_spaces', {'peer_id': peerId}, conflictAlgorithm: ConflictAlgorithm.ignore);
+
+  PeerSpace _peerSpaceFrom(Map<String, Object?> r) {
+    final pendingRev = r['pending_rev'] as int?;
+    return PeerSpace(
+      peerId: r['peer_id'] as String,
+      rev: r['rev'] as int,
+      hash: r['hash'] as String?,
+      package: r.containsKey('pkg') ? r['pkg'] as Uint8List? : null,
+      showDesign: (r['show_design'] as int) == 1,
+      pending: pendingRev == null
+          ? null
+          : PendingSpace(r['peer_id'] as String, pendingRev, r['pending_path'] as String,
+              r['pending_key'] as String, r['pending_nonce'] as String, r['pending_hash'] as String),
+    );
+  }
+
+  static const _peerSpaceMeta = [
+    'peer_id', 'rev', 'hash', 'show_design', 'pending_rev', 'pending_path', 'pending_key', //
+    'pending_nonce', 'pending_hash',
+  ];
+
+  /// Datos del Space del contacto. El paquete (hasta 1.5 MB que SQLCipher
+  /// tiene que descifrar) solo se lee con [withPackage].
+  Future<PeerSpace?> getPeerSpace(String peerId, {bool withPackage = false}) async {
+    final rows = await (await database).query('peer_spaces',
+        columns: withPackage ? null : _peerSpaceMeta, where: 'peer_id = ?', whereArgs: [peerId]);
+    return rows.isEmpty ? null : _peerSpaceFrom(rows.first);
+  }
+
+  /// Guarda el anuncio de un paquete antes de bajarlo (Signal no deja
+  /// descifrar dos veces). Devuelve null si su rev no es más nueva que la
+  /// guardada o que la pendiente (anti-reversión); si no, la ruta del
+  /// pendiente que reemplazó ('' si no había), para borrarla del bucket.
+  Future<String?> setPendingSpace(PendingSpace s) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      await _ensurePeerSpace(txn, s.peerId);
+      final before = await txn.query('peer_spaces',
+          columns: ['pending_path'], where: 'peer_id = ?', whereArgs: [s.peerId]);
+      final replaced = before.first['pending_path'] as String?;
+      final n = await txn.rawUpdate(
+        'UPDATE peer_spaces SET pending_rev = ?, pending_path = ?, pending_key = ?, pending_nonce = ?, '
+        'pending_hash = ? WHERE peer_id = ? AND rev < ? AND (pending_rev IS NULL OR pending_rev < ?)',
+        [s.rev, s.remotePath, s.keyBase64, s.nonceBase64, s.hash, s.peerId, s.rev, s.rev],
+      );
+      return n == 1 ? (replaced ?? '') : null;
+    });
+  }
+
+  Future<List<PendingSpace>> getPendingSpaces() async {
+    final rows = await (await database)
+        .query('peer_spaces', columns: _peerSpaceMeta, where: 'pending_rev IS NOT NULL');
+    return [for (final r in rows) _peerSpaceFrom(r).pending!];
+  }
+
+  /// Guarda el paquete ya validado y borra el pendiente de esa rev (o una
+  /// menor). Si ya había una rev igual o mayor, no toca nada y devuelve false.
+  Future<bool> storePeerSpace(String peerId, int rev, String hash, Uint8List pkg) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      await _ensurePeerSpace(txn, peerId);
+      final n = await txn.rawUpdate(
+        'UPDATE peer_spaces SET rev = ?, hash = ?, pkg = ?, received_at = ? WHERE peer_id = ? AND rev < ?',
+        [rev, hash, pkg, utcStamp(DateTime.now()), peerId, rev],
+      );
+      await txn.rawUpdate(
+        'UPDATE peer_spaces SET pending_rev = NULL, pending_path = NULL, pending_key = NULL, '
+        'pending_nonce = NULL, pending_hash = NULL WHERE peer_id = ? AND pending_rev <= ?',
+        [peerId, rev],
+      );
+      return n == 1;
+    });
+  }
+
+  /// Descarta la descarga pendiente de [rev] (archivo perdido o inválido).
+  Future<void> dropPendingSpace(String peerId, int rev) async {
+    await (await database).rawUpdate(
+      'UPDATE peer_spaces SET pending_rev = NULL, pending_path = NULL, pending_key = NULL, '
+      'pending_nonce = NULL, pending_hash = NULL WHERE peer_id = ? AND pending_rev = ?',
+      [peerId, rev],
+    );
+  }
+
+  Future<void> setShowPeerDesign(String peerId, bool show) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await _ensurePeerSpace(txn, peerId);
+      await txn.update('peer_spaces', {'show_design': show ? 1 : 0}, where: 'peer_id = ?', whereArgs: [peerId]);
+    });
+  }
+
+  /// Borra todo lo del contacto (al bloquearlo o vaciar la caché). El
+  /// interruptor "mostrar su diseño" se conserva.
+  Future<void> deletePeerSpace(String peerId) async {
+    await (await database).rawUpdate(
+      'UPDATE peer_spaces SET rev = 0, hash = NULL, pkg = NULL, received_at = NULL, pending_rev = NULL, '
+      'pending_path = NULL, pending_key = NULL, pending_nonce = NULL, pending_hash = NULL, '
+      'asked_rev = NULL, sent_rev = NULL WHERE peer_id = ?',
+      [peerId],
+    );
+  }
+
+  /// ¿Puedo pedirle a [peerId] su paquete [rev]? Una vez por rev y como mucho
+  /// [maxSpaceRequestsPerDay] al día. Si sí, queda anotado.
+  Future<bool> claimSpaceRequest(String peerId, int rev) => _claim(peerId, rev, 'asked');
+
+  /// ¿Respondo a un pedido de [peerId]? Solo el límite diario: la misma rev
+  /// puede volver a hacer falta (un dispositivo nuevo, un desbloqueo, los
+  /// diseños que estaban apagados).
+  Future<bool> claimSpaceSend(String peerId, int rev) => _claim(peerId, rev, 'sent', oncePerRev: false);
+
+  Future<bool> _claim(String peerId, int rev, String col, {bool oncePerRev = true}) async {
+    final db = await database;
+    final today = utcStamp(DateTime.now()).substring(0, 10);
+    return db.transaction((txn) async {
+      await _ensurePeerSpace(txn, peerId);
+      final r = (await txn.query('peer_spaces', where: 'peer_id = ?', whereArgs: [peerId])).first;
+      if (oncePerRev && r['${col}_rev'] == rev) return false;
+      final count = r['${col}_day'] == today ? r['${col}_count'] as int : 0;
+      if (count >= maxSpaceRequestsPerDay) return false;
+      await txn.update('peer_spaces', {'${col}_rev': rev, '${col}_day': today, '${col}_count': count + 1},
+          where: 'peer_id = ?', whereArgs: [peerId]);
+      return true;
+    });
   }
 
   /// Borra la bóveda de la cuenta actual (al eliminar la cuenta).

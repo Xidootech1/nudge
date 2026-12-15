@@ -1,9 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 // Ajusta el nombre del paquete si en pubspec.yaml es distinto de `nudge`.
 import 'package:nudge/core/font_registry.dart';
+import 'package:nudge/features/nudge_space/nudge_space.dart';
+
+import 'support/space_fixtures.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -194,14 +198,104 @@ void main() {
 
   group('3. Validación de activos multimedia y Escudo de Seguridad (completar en Fase 2-3)', () {
     test(
-      'TODO Fase 2: conectar validador de .nudgespace (límites 1.5 MB, EXIF, zip bombs, magic bytes GIF/WebP/MP3/OGG)',
+      'Fase 2: validador real de .nudgespace (límites 1.5 MB, EXIF, zip bombs, magic bytes GIF/WebP/MP3/OGG)',
       () {
-        // Claude debe conectar aquí el ThemeAssetValidator / NudgeSpaceParser real
-        // probando: paquete > 1.5 MB, fondo > 300 KB E2EE, > 4 stickers,
-        // zip bomb (flujo descomprimido), path traversal `../`, magic bytes falsos
-        // y URLs externas en space.json.
+        // Todo corre en una zona donde abrir red o disco revienta.
+        expect(parse(buildPackage()).manifest.name, 'Mi espacio', reason: 'El paquete de control es válido');
+
+        // Paquete > 1.5 MB.
+        final huge = buildPackage(extra: [ZipSpec('relleno.bin', noise(1600 * 1024), deflate: false)]);
+        expect(huge.length, greaterThan(1536 * 1024));
+        expectRejected(huge, SpaceRejectReason.packageTooLarge);
+
+        // Fondo > 300 KB en el paquete E2EE.
+        final bigWallpaper = realWebp(340, 340, noisy: true);
+        expect(bigWallpaper.length, greaterThan(300 * 1024));
+        expectRejected(buildPackage(files: baseFiles()..['wallpaper.webp'] = bigWallpaper), SpaceRejectReason.fileTooLarge);
+
+        // Más de 4 stickers.
+        final m = baseManifest();
+        final assets = m['assets']! as Map<String, Object?>;
+        assets
+          ..remove('nudgeSound')
+          ..remove('messageSound')
+          ..remove('profileMusic')
+          ..['stickers'] = [for (var i = 1; i <= 5; i++) 'sticker_$i.webp'];
+        final files = <String, List<int>>{
+          'wallpaper.webp': realWebp(8, 8),
+          'banner.webp': realWebp(8, 8),
+          for (var i = 1; i <= 5; i++) 'sticker_$i.webp': realWebp(8, 8),
+        };
+        expectRejected(buildPackage(manifest: m, files: files), SpaceRejectReason.tooManyStickers);
+
+        // Bomba zip: declara 2 KB y trae 64 MB; se corta en el flujo, antes de 1 MB.
+        final bomb = baseManifest();
+        final bombFiles = baseFiles();
+        bomb['sha256'] = {for (final n in usedNames(bomb)) n: sha256Hex(bombFiles[n]!)};
+        bombFiles.remove('wallpaper.webp');
+        final bombZip = buildZip([
+          ZipSpec('space.json', utf8.encode(jsonEncode(bomb))),
+          ZipSpec('wallpaper.webp', List<int>.filled(64 * 1024 * 1024, 0), declaredSize: 2048),
+          for (final e in bombFiles.entries) ZipSpec(e.key, e.value),
+        ]);
+        final e = rejectionOf(() => NudgeSpacePackage.parse(bombZip));
+        expect(e.reason, SpaceRejectReason.zipBomb);
+        expect(e.bytesInflated!, lessThan(1024 * 1024));
+
+        // Path traversal `../` y rutas absolutas, en el zip y en space.json.
+        for (final evil in ['../evil.webp', '/etc/passwd', r'..\evil.webp']) {
+          expectRejected(buildPackage(extra: [ZipSpec(evil, realWebp(8, 8))]), SpaceRejectReason.invalidPath);
+          final mm = baseManifest();
+          (mm['assets']! as Map<String, Object?>)['wallpaper'] = evil;
+          expectRejected(buildPackage(manifest: mm), SpaceRejectReason.invalidPath);
+        }
+
+        // Magic bytes falsos: GIF, WebP, MP3 y OGG con otro contenido.
+        final text = utf8.encode('<html>no soy multimedia</html>' * 10);
+        for (final (field, name) in [
+          ('stickers', 'falso.gif'),
+          ('wallpaper', 'falso.webp'),
+          ('nudgeSound', 'falso.ogg'),
+          ('messageSound', 'falso.mp3'),
+        ]) {
+          final mm = baseManifest();
+          final a = mm['assets']! as Map<String, Object?>;
+          final ff = baseFiles();
+          if (field == 'stickers') {
+            ff.remove('sticker_2.gif');
+            a['stickers'] = ['sticker_1.webp', name, 'sticker_3.webp'];
+          } else {
+            ff.remove(a[field]);
+            a[field] = name;
+          }
+          ff[name] = text;
+          expectRejected(buildPackage(manifest: mm, files: ff), SpaceRejectReason.badMagic);
+        }
+        final mp3AsOgg = baseFiles()..['message.ogg'] = mp3File(durationMs: 500);
+        expectRejected(buildPackage(files: mp3AsOgg), SpaceRejectReason.badMagic);
+
+        // URLs externas en space.json.
+        for (final url in ['https://evil.example/a.webp', 'http://x.example', 'wss://x.example', '//x.example/a']) {
+          final mm = baseManifest();
+          (mm['assets']! as Map<String, Object?>)['wallpaper'] = url;
+          expectRejected(buildPackage(manifest: mm), SpaceRejectReason.remoteUrl);
+          if (url.contains('://')) {
+            // En texto libre también: aunque Nudge no abra enlaces, no viajan.
+            expectRejected(buildPackage(manifest: baseManifest()..['name'] = 'ver $url'), SpaceRejectReason.remoteUrl);
+          }
+        }
+
+        // EXIF: lo que importa el Estudio sale sin metadatos.
+        final jpeg = jpegWithGps(64, 48);
+        expect(containsAscii(jpeg, exifSecret), isTrue);
+        final imported = noNetworkNoDisk(
+          () => SpaceImporter.importImageSync('foto', jpeg, SpaceAssetRole.wallpaper),
+        );
+        for (final copy in [imported.local, imported.e2ee]) {
+          expect(webpMetadataChunks(copy), isEmpty);
+          expect(containsAscii(copy, exifSecret), isFalse);
+        }
       },
-      skip: 'Conectar al parser real al finalizar Fase 2',
     );
 
     test(
