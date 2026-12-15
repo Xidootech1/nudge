@@ -13,3 +13,5 @@ export 'space_manifest.dart';
 export 'space_media.dart'
     show SpaceMediaFormat, SpaceMediaInfo, SpaceAssetRole, SpaceAssetRoleInfo, webpMetadataChunks, inspectMedia;
 export 'space_package.dart';
+export 'space_theme_scope.dart';
+export 'studio_draft.dart';

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../features/nudge_space/secure_theme.dart';
+import '../features/nudge_space/space_theme_scope.dart';
 import 'nudge_theme_engine.dart';
 
 /// Colores y formas del área del chat, en un solo lugar.
@@ -105,8 +106,13 @@ class ChatStyle {
   static ChatStyle base(Brightness brightness) => brightness == Brightness.dark ? dark : light;
 
   /// El estilo del tema integrado activo. Lee el tema base de la app
-  /// ([SecureTheme.baseOf]), nunca el de un contacto que haya arriba.
+  /// ([SecureTheme.baseOf]), nunca el `Theme` de un contacto que haya arriba;
+  /// solo un [SpaceThemeScope] puede darle otro.
   static ChatStyle of(BuildContext context) {
+    // Dentro de un SpaceThemeScope (lista de mensajes con el diseño del
+    // contacto), su estilo; en cualquier otro lugar, el del tema base.
+    final space = SpaceThemeScope.chatStyleOf(context);
+    if (space != null) return space;
     final palette = SecureTheme.baseOf(context).extension<NudgeThemeExt>()?.palette;
     if (palette == null) return base(Theme.of(context).brightness);
     return _cache.putIfAbsent(palette, () => ChatStyle.fromPalette(palette));

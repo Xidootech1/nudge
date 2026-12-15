@@ -68,14 +68,18 @@ class SpaceAudioPlayer extends StatefulWidget {
   final SpaceAudioController? controller;
   final Uint8List bytes;
   final String? title;
-  const SpaceAudioPlayer({super.key, this.controller, required this.bytes, this.title});
+
+  /// Motor para el controlador propio (si no se pasa [controller]).
+  final SpaceAudioBackend Function()? backendFactory;
+  const SpaceAudioPlayer({super.key, this.controller, required this.bytes, this.title, this.backendFactory});
 
   @override
   State<SpaceAudioPlayer> createState() => SpaceAudioPlayerState();
 }
 
 class SpaceAudioPlayerState extends State<SpaceAudioPlayer> with WidgetsBindingObserver {
-  late final SpaceAudioController controller = widget.controller ?? SpaceAudioController();
+  late final SpaceAudioController controller = widget.controller ??
+      SpaceAudioController(backend: widget.backendFactory?.call() ?? const SilentAudioBackend());
   bool get _owned => widget.controller == null;
 
   @override
@@ -91,9 +95,9 @@ class SpaceAudioPlayerState extends State<SpaceAudioPlayer> with WidgetsBindingO
   }
 
   @override
-  void didUpdateWidget(SpaceAudioPlayer old) {
-    super.didUpdateWidget(old);
-    if (!identical(old.bytes, widget.bytes)) controller.load(widget.bytes);
+  void didUpdateWidget(SpaceAudioPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.bytes, widget.bytes)) controller.load(widget.bytes);
   }
 
   @override

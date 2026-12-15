@@ -247,7 +247,9 @@ class NudgeThemeExt extends ThemeExtension<NudgeThemeExt> {
 class NudgeThemeEngine {
   NudgeThemeEngine._();
 
-  static NudgeThemeExt extFor(NudgePalette p, {bool readingMode = false}) {
+  /// [displayFont] y [bodyFont] (de un Nudge Space) solo se respetan si son
+  /// fuentes incluidas o una `CustomTheme_` cargada; si no, la del tema.
+  static NudgeThemeExt extFor(NudgePalette p, {bool readingMode = false, String? displayFont, String? bodyFont}) {
     final eInk = p == NudgePalettes.inkBw || p == NudgePalettes.colorPaper || p == NudgePalettes.nightInk;
     final fonts = NudgeFontRegistry.instance;
     String pick(String family, {bool body = false}) => fonts.resolveSafeFontFamily(
@@ -259,8 +261,8 @@ class NudgeThemeEngine {
     return NudgeThemeExt(
       base: eInk ? NudgeBaseTheme.eInkPaper : NudgeBaseTheme.aero09,
       palette: p,
-      displayFont: pick(eInk ? 'Literata' : 'Exo2'),
-      bodyFont: pick(eInk ? 'Literata' : 'Nunito', body: true),
+      displayFont: pick(displayFont ?? (eInk ? 'Literata' : 'Exo2')),
+      bodyFont: pick(bodyFont ?? (eInk ? 'Literata' : 'Nunito'), body: true),
       uiFont: pick(eInk ? 'AtkinsonHyperlegible' : 'Inter', body: true),
       glass: !eInk,
       suppressRichMedia: eInk || readingMode,
@@ -268,8 +270,8 @@ class NudgeThemeEngine {
     );
   }
 
-  static ThemeData build(NudgePalette p, {bool readingMode = false}) {
-    final ext = extFor(p, readingMode: readingMode);
+  static ThemeData build(NudgePalette p, {bool readingMode = false, String? displayFont, String? bodyFont}) {
+    final ext = extFor(p, readingMode: readingMode, displayFont: displayFont, bodyFont: bodyFont);
     final scheme = ColorScheme(
       brightness: p.brightness,
       primary: p.primary,

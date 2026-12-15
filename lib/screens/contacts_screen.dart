@@ -10,7 +10,11 @@ import '../services/chat_service.dart';
 import '../services/device_service.dart';
 import '../services/local_db_service.dart';
 import '../services/tor_connection.dart';
+import '../widgets/presence_card.dart';
+import '../widgets/presence_glyph.dart';
 import 'chat_screen.dart';
+import 'nudge_space_screen.dart';
+import 'theme_studio_screen.dart';
 import 'connection_screen.dart';
 import 'login_screen.dart';
 import 'security_screen.dart';
@@ -357,8 +361,8 @@ class _ContactsScreenState extends State<ContactsScreen> {
         : '${a.base.label} · ${a.aeroBrightness == Brightness.dark ? 'oscuro' : 'claro'}';
   }
 
-  /// Apariencia (S26, primera parte): los dos temas integrados y el
-  /// alternador rápido de E-Ink. El Estudio completo llega en la Fase 3.
+  /// Apariencia: los dos temas integrados, el alternador de E-Ink, el Estudio
+  /// (S26), Modo Lectura y el ajuste global de diseños de contactos.
   Future<void> _showAppearance() async {
     final a = AppearanceController.instance;
     await showModalBottomSheet(
@@ -389,6 +393,16 @@ class _ContactsScreenState extends State<ContactsScreen> {
                   for (final m in EInkMode.values)
                     option('E-Ink Paper · ${m.label}', 'Lectura mate, sin fondos ni GIFs', eInk && a.eInkMode == m,
                         () => a.useEInk(m)),
+                  const Divider(indent: NudgeLayout.listDividerIndent),
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined),
+                    title: const Text('Estudio: mi Nudge Space'),
+                    subtitle: const Text('Colores, fondo, stickers, sonidos y música'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      ThemeStudioScreen.open(context);
+                    },
+                  ),
                   const Divider(indent: NudgeLayout.listDividerIndent),
                   SwitchListTile(
                     secondary: const Icon(Icons.chrome_reader_mode_outlined),
@@ -858,109 +872,42 @@ class _ContactsScreenState extends State<ContactsScreen> {
                       ),
                     )
                   else
-                    ...active.map((peer) => _buildContactTile(peer, isDark)),
+                    // S06: agrupados por estado, en el orden fijo de los 4 estados.
+                    for (final st in NudgeStatus.values)
+                      if (active.any((c) => c.status == st)) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
+                          child: Row(
+                            children: [
+                              PresenceGlyph(status: st, size: 10),
+                              const SizedBox(width: 6),
+                              Text(
+                                '${st.label.toUpperCase()} (${active.where((c) => c.status == st).length})',
+                                style: TextStyle(
+                                  fontFamily: NudgeTheme.mono,
+                                  fontSize: 11,
+                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        ...active.where((c) => c.status == st).map((peer) => _buildContactTile(peer, isDark)),
+                      ],
                 ],
               ),
       ),
     );
   }
 
-  Widget _buildMyHeader(ContactProfile me, bool isDark) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: me.status.colorOf(context).withValues(alpha: 0.6),
-          width: 1.5,
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: me.status.colorOf(context), width: 2.5),
-            ),
-            child: Icon(Icons.person_rounded, color: me.status.colorOf(context), size: 28),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        me.displayName,
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    PopupMenuButton<NudgeStatus>(
-                      initialValue: me.status,
-                      onSelected: _changeStatus,
-                      itemBuilder: (_) => NudgeStatus.values
-                          .map((st) => PopupMenuItem(
-                                value: st,
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 10,
-                                      height: 10,
-                                      decoration: BoxDecoration(
-                                        color: st.color,
-                                        shape: BoxShape.circle,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(st.label),
-                                  ],
-                                ),
-                              ))
-                          .toList(),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: me.status.colorOf(context).withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          '${me.status.label} ▾',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: me.status.colorOf(context),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                InkWell(
-                  onTap: _editSubnick,
-                  child: Text(
-                    me.subnick.isEmpty ? '+ Toca para poner un subnick...' : me.subnick,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontStyle: me.subnick.isEmpty ? FontStyle.italic : FontStyle.normal,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildMyHeader(ContactProfile me, bool isDark) => PresenceCard(
+        displayName: me.displayName,
+        status: me.status,
+        subnick: me.subnick,
+        onStatus: _changeStatus,
+        onEditSubnick: _editSubnick,
+        onOpenStudio: () => ThemeStudioScreen.open(context),
+      );
 
   Widget _buildContactTile(ContactProfile peer, bool isDark) {
     final unread = _unreadFor(peer.id);
@@ -978,25 +925,42 @@ class _ContactsScreenState extends State<ContactsScreen> {
           );
           await _refreshUnread();
         },
-        leading: Container(
-          width: 46,
-          height: 46,
-          decoration: BoxDecoration(
+        // Avatar → su Nudge Space; el resto de la fila → el chat.
+        leading: Semantics(
+          button: true,
+          label: 'Nudge Space de ${peer.displayName}',
+          child: InkWell(
+            key: ValueKey('avatar-${peer.id}'),
             borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: peer.status.colorOf(context), width: 2.2),
-          ),
-          child: Center(
-            child: Text(
-              initialOf(peer.displayName),
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: 18,
-                color: peer.status.colorOf(context),
+            onTap: () => NudgeSpaceScreen.open(context, peer),
+            child: SizedBox.square(
+              dimension: NudgeLayout.touchTarget,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(color: peer.status.colorOf(context), width: 2.2),
+                ),
+                child: Stack(
+                  children: [
+                    Center(
+                      child: Text(
+                        initialOf(peer.displayName),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                          color: peer.status.colorOf(context),
+                        ),
+                      ),
+                    ),
+                    Positioned(right: 2, bottom: 2, child: PresenceGlyph(status: peer.status, size: 10)),
+                  ],
+                ),
               ),
             ),
           ),
         ),
-        title: Text(peer.displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
+        title: Text(peer.displayName,
+            style: const TextStyle(fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(
           unread > 0
               ? '$unread ${unread == 1 ? 'mensaje nuevo' : 'mensajes nuevos'}'
@@ -1032,6 +996,7 @@ class _ContactsScreenState extends State<ContactsScreen> {
                 ),
               ),
             IconButton(
+              tooltip: 'Opciones de ${peer.displayName}',
               icon: const Icon(Icons.more_vert),
               onPressed: () => _showContactActions(peer),
             ),
