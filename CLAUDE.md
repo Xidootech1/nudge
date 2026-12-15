@@ -13,6 +13,7 @@
 - `lib/main.dart`: Inicialización de Supabase (`--dart-define=SUPABASE_URL` y `SUPABASE_ANON_KEY`), `NotificationService`, y `WidgetsBindingObserver` para reconectar Realtime y sincronizar pendientes al volver de segundo plano.
 - `lib/core/theme.dart`: Tema claro/oscuro ("Tactile Minimalism") y enum `NudgeStatus` (Disponible, En lo mío, Solo urgencias, Invisible).
 - `lib/screens/login_screen.dart`: Registro/inicio de sesión. Comprueba el @usuario antes de crear la cuenta; si falta el perfil (correo por confirmar), `contacts_screen` lo pide al entrar.
+- `lib/screens/verify_email_screen.dart`: confirmar el correo al registrarse con código de 6 dígitos (`verifyOTP(type: signup)`, `resend`). Se abre tras `signUp` sin sesión y al iniciar sesión con `email_not_confirmed` (manda un código nuevo). Requiere "Confirm email" activado y la plantilla "Confirm sign up" con `{{ .Token }}`.
 - `lib/screens/reset_password_screen.dart`: "¿Olvidaste tu contraseña?" con código de 6 dígitos (`resetPasswordForEmail` → `verifyOTP(type: recovery)` → `updateUser`). Sin enlaces ni deep links: la plantilla "Reset Password" de Supabase debe mostrar `{{ .Token }}`.
 - `lib/screens/contacts_screen.dart`: Perfil propio, cambio de estado/subnick, solicitudes por `@usuario`, bloqueo/reporte, exportación/restauración de respaldos y eliminación definitiva de cuenta.
 - `lib/screens/chat_screen.dart`: Chat bidireccional, envío/recepción de texto cifrado, lienzo de dibujo libre con recorte automático a PNG transparente, Nudge con vibración/sacudida y cooldown de 5s.
@@ -56,4 +57,4 @@
 ## Estado Actual y Siguiente Fase
 - **Unido en `main`:** protocolo Signal, respaldos v2 y números de seguridad (PR #1); push con FCM (PR #2); arreglos de auditoría (PR #3); fotos sin metadatos y cámara interna (PR #4); modo protegido con Tor (PR #5); recuperar contraseña con código y respaldos a carpeta ligados a su cuenta (PR #6).
 - **Abierto:** PR #7 (seguridad y privacidad: candado, mensajes temporales, 2FA, multidispositivo; rompe compatibilidad) y PR #8 (habilidades EGM en `.claude/`).
-- **Pendiente:** SMTP propio en Supabase con plantilla Reset Password que muestre `{{ .Token }}`, versionar el esquema base de Supabase en el repo, iOS, más funciones estilo MSN, remitente oculto (sealed sender).
+- **Pendiente:** versionar el esquema base de Supabase en el repo, iOS, más funciones estilo MSN, remitente oculto (sealed sender).
