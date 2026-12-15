@@ -352,6 +352,18 @@ void main() {
         expect(t.scaffoldBackgroundColor, isNot(NudgeTheme.light.scaffoldBackgroundColor));
       });
 
+      testWidgets('el MaterialApp.theme global no cambia con el diseño del contacto', (tester) async {
+        final base = NudgeTheme.light;
+        await tester.pumpWidget(inApp(const Text('dentro')));
+        final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+        expect(app.theme!.colorScheme, base.colorScheme);
+        expect(app.theme!.scaffoldBackgroundColor, base.scaffoldBackgroundColor);
+        final root = tester.element(find.byType(SpaceThemeScope));
+        expect(Theme.of(root).scaffoldBackgroundColor, base.scaffoldBackgroundColor);
+        expect(Theme.of(root).colorScheme.primary, base.colorScheme.primary);
+        expect(isContactColor(Theme.of(root).colorScheme.onSurface), isFalse);
+      });
+
       testWidgets('LockScreen (S23) usa el tema base y fondo con alpha 255', (tester) async {
         await tester.pumpWidget(inApp(const LockScreen()));
         await tester.pump();
