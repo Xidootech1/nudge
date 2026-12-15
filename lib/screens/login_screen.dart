@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/theme.dart';
+import '../widgets/presence_glyph.dart';
 import '../services/chat_service.dart';
 import '../services/local_db_service.dart';
 import '../services/tor_connection.dart';
@@ -165,7 +166,11 @@ class _LoginScreenState extends State<LoginScreen> {
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-          child: Column(
+          child: Center(
+            // En tablet o en horizontal el formulario no se estira a todo el ancho.
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
@@ -250,14 +255,8 @@ class _LoginScreenState extends State<LoginScreen> {
                   return ChoiceChip(
                     selected: selected,
                     onSelected: (_) => setState(() => _selectedStatus = st),
-                    avatar: Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: st.color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
+                    // Color y forma: cada estado se distingue sin depender del color.
+                    avatar: PresenceGlyph(status: st, size: 12),
                     label: Text(st.label, style: const TextStyle(fontSize: 12)),
                   );
                 }).toList(),
@@ -336,6 +335,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
             ],
+          ),
+            ),
           ),
         ),
       ),

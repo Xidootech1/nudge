@@ -60,33 +60,73 @@ class SpaceColors {
 
   /// Auto-corrección: texto ≥ 4.5:1 sobre fondo, superficie y vidrio; acentos
   /// y bordes ≥ 3:1. Solo se acercan a blanco o negro lo justo.
+  ///
+  /// Si fondo y superficies quedan en lados opuestos (uno claro y otro
+  /// oscuro), ningún texto sirve para los dos: entonces las superficies se
+  /// acercan al fondo lo justo para que el texto del fondo también se lea.
   static Map<String, Color> legible(Map<String, Color> raw) {
+    const white = Color(0xFFFFFFFF);
+    const black = Color(0xFF000000);
     final c = Map<String, Color>.of(raw);
     final bg = Color(c['bg']!.toARGB32() | 0xFF000000); // el fondo siempre opaco
     c['bg'] = bg;
-    final surface = Wcag.over(c['surface']!, bg);
-    final glass = Wcag.over(c['surfaceGlass']!, bg);
-    Color fitAll(Color fg, List<Color> backs, double min) {
-      var out = fg;
-      for (var i = 0; i < 4; i++) {
-        var ok = true;
-        for (final b in backs) {
-          if (Wcag.contrast(Wcag.over(out, b), b) < min) {
-            out = Wcag.ensure(out.withAlpha(255), b, min: min);
-            ok = false;
-          }
+    // El polo (blanco o negro) que mejor se lee sobre el fondo: siempre ≥ 4.58.
+    final pole = Wcag.contrast(white, bg) >= Wcag.contrast(black, bg) ? white : black;
+
+    bool fits(Color fg, List<Color> backs, double min) =>
+        backs.every((b) => Wcag.contrast(Wcag.over(fg, b), b) >= min);
+
+    // Superficie y vidrio: que el polo del fondo se lea también sobre ellas.
+    Color keepReadable(String key) {
+      final seen = Wcag.over(c[key]!, bg);
+      if (Wcag.contrast(pole, seen) >= Wcag.textMin) return c[key]!;
+      var lo = 0.0;
+      var hi = 1.0;
+      for (var i = 0; i < 20; i++) {
+        final mid = (lo + hi) / 2;
+        if (Wcag.contrast(pole, Color.lerp(seen, bg, mid)!) >= Wcag.textMin) {
+          hi = mid;
+        } else {
+          lo = mid;
         }
-        if (ok) break;
       }
-      return out;
+      return Color.lerp(seen, bg, hi)!;
     }
 
-    c['text'] = fitAll(c['text']!, [bg, surface, glass], Wcag.textMin);
-    c['textMuted'] = fitAll(c['textMuted']!, [bg, surface, glass], Wcag.textMin);
-    c['primary'] = fitAll(c['primary']!, [bg, surface], Wcag.uiMin);
-    c['accent'] = fitAll(c['accent']!, [bg], Wcag.uiMin);
-    c['onPrimary'] = fitAll(c['onPrimary']!, [Wcag.over(c['primary']!, bg)], Wcag.textMin);
-    c['onAccent'] = fitAll(c['onAccent']!, [Wcag.over(c['accent']!, bg)], Wcag.textMin);
+    c['surface'] = keepReadable('surface');
+    c['surfaceGlass'] = keepReadable('surfaceGlass');
+    final surface = Wcag.over(c['surface']!, bg);
+    final glass = Wcag.over(c['surfaceGlass']!, bg);
+
+    Color fitAll(Color fg, List<Color> backs, double min, Color fallback) {
+      var out = fg;
+      for (var i = 0; i < 4; i++) {
+        if (fits(out, backs, min)) return out;
+        for (final b in backs) {
+          if (Wcag.contrast(Wcag.over(out, b), b) < min) out = Wcag.ensure(out.withAlpha(255), b, min: min);
+        }
+      }
+      if (fits(out, backs, min)) return out;
+      // Último recurso: acercarlo al polo que sirve para todos los fondos.
+      final from = fg.withAlpha(255);
+      for (var t = 0.05; t < 1; t += 0.05) {
+        final candidate = Color.lerp(from, fallback, t)!;
+        if (fits(candidate, backs, min)) return candidate;
+      }
+      return fallback;
+    }
+
+    Color poleFor(Color back) => Wcag.contrast(white, back) >= Wcag.contrast(black, back) ? white : black;
+
+    c['text'] = fitAll(c['text']!, [bg, surface, glass], Wcag.textMin, pole);
+    c['textMuted'] = fitAll(c['textMuted']!, [bg, surface, glass], Wcag.textMin, pole);
+    c['primary'] = fitAll(c['primary']!, [bg, surface], Wcag.uiMin, pole);
+    c['accent'] = fitAll(c['accent']!, [bg], Wcag.uiMin, pole);
+    c['borderSpecular'] = fitAll(c['borderSpecular']!, [bg, surface], Wcag.uiMin, pole);
+    final primary = Wcag.over(c['primary']!, bg);
+    final accent = Wcag.over(c['accent']!, bg);
+    c['onPrimary'] = fitAll(c['onPrimary']!, [primary], Wcag.textMin, poleFor(primary));
+    c['onAccent'] = fitAll(c['onAccent']!, [accent], Wcag.textMin, poleFor(accent));
     return c;
   }
 

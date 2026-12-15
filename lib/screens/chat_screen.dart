@@ -4,16 +4,23 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:file_picker/file_picker.dart';
 import 'package:vibration/vibration.dart';
+import '../core/appearance_controller.dart';
 import '../core/chat_style.dart';
+import '../core/nudge_theme_engine.dart';
+import '../features/nudge_space/nudge_space.dart';
 import '../core/theme.dart';
 import '../services/chat_service.dart';
 import '../services/signal/signal_service.dart' show IdentityChangedException;
 import '../services/local_db_service.dart';
 import '../services/photo_service.dart';
+import '../services/space_audio_backend.dart';
+import 'nudge_space_screen.dart';
 import 'camera_screen.dart';
 import '../services/app_lock_service.dart';
+import '../widgets/presence_glyph.dart';
 import '../widgets/security_widgets.dart';
 
 class DrawingStroke {
@@ -52,6 +59,14 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
   int _nudgeCooldown = 0;
   Timer? _cooldownTimer;
 
+  /// Nudge Space del contacto (ya validado) y si quiero ver su diseño.
+  NudgeSpace? _space;
+  bool _showDesign = true;
+  StreamSubscription<String>? _spaceSub;
+  SpaceDesign? _design;
+  Object? _designKey;
+  SpaceAudioBackend? _alertBackend;
+
   /// Temporizador de los mensajes que envío en este chat (null = sin borrar).
   int? _chatTimer;
   Timer? _expiryTicker;
@@ -86,6 +101,8 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       if (mounted) setState(() => _chatTimer = t);
     });
     _changedSub = _chat.onChatChanged.where((id) => id == widget.peer.id).listen((_) => _loadHistory());
+    _loadSpace();
+    _spaceSub = _chat.onSpaceChanged.where((id) => id == widget.peer.id).listen((_) => _loadSpace());
     // Cada segundo: cuenta atrás visible y borrado de lo vencido.
     _expiryTicker = Timer.periodic(const Duration(seconds: 1), (_) => _tickExpiry());
   }
@@ -149,6 +166,8 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     _cooldownTimer?.cancel();
     _expiryTicker?.cancel();
     _changedSub?.cancel();
+    _spaceSub?.cancel();
+    _alertBackend?.dispose();
     _shakeCtrl.dispose();
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
@@ -166,6 +185,59 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
     if (scroll) _scrollToBottom();
   }
 
+  Future<void> _loadSpace() async {
+    final cached = await _localDb.getPeerSpace(widget.peer.id, withPackage: true);
+    NudgeSpace? space;
+    final pkg = cached?.package;
+    if (pkg != null) {
+      try {
+        space = await Isolate.run(() => NudgeSpacePackage.parse(pkg));
+      } on SpacePackageException {
+        space = null;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _space = space;
+      _showDesign = cached?.showDesign ?? true;
+    });
+  }
+
+  /// El diseño del contacto, solo si toca mostrarlo (ver [SpaceDesign.resolve]).
+  SpaceDesign? _currentDesign(BuildContext context) {
+    final a = AppearanceController.instance;
+    final theme = Theme.of(context);
+    final eInk = theme.extension<NudgeThemeExt>()?.base == NudgeBaseTheme.eInkPaper;
+    final key = (_space, _showDesign, a.showContactDesigns, a.readingMode, eInk, theme.brightness);
+    if (key == _designKey) return _design;
+    _designKey = key;
+    return _design = SpaceDesign.resolve(
+      _space,
+      brightness: theme.brightness,
+      viewerEInk: eInk,
+      readingMode: a.readingMode,
+      enabled: _showDesign && a.showContactDesigns,
+    );
+  }
+
+  /// Sonido de Nudge del contacto (si su diseño está activo).
+  Future<void> _playPeerNudgeSound() async {
+    final design = _design;
+    final file = design?.space.manifest.nudgeSound;
+    if (file == null) return;
+    try {
+      _alertBackend ??= AudioplayersSpaceBackend();
+      await _alertBackend!.play(design!.space.files[file]!, loop: false);
+    } catch (_) {
+      // Sin sonido propio queda la vibración de siempre.
+    }
+  }
+
+  Future<void> _toggleDesign() async {
+    await _chat.setShowPeerDesign(widget.peer.id, !_showDesign);
+    if (mounted) setState(() => _showDesign = !_showDesign);
+  }
+
   void _listenIncoming() {
     _sub = _chat.onMessageReceived.listen((msg) {
       if (msg.peerId != widget.peer.id || !mounted) return;
@@ -179,6 +251,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
 
       if (!msg.isMine && (msg.msgType == 'nudge' || msg.msgType == 'super_nudge')) {
         _triggerPhysicalNudge();
+        _playPeerNudgeSound();
       }
     });
   }
@@ -272,7 +345,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const _DrawingCanvasSheet(),
+      builder: (_) => const DrawingCanvasSheet(),
     );
 
     if (pngBytes == null || pngBytes.isEmpty) return;
@@ -575,6 +648,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final style = ChatStyle.of(context);
     final peer = widget.peer;
+    final design = _currentDesign(context);
 
     return AnimatedBuilder(
       animation: _shakeCtrl,
@@ -585,89 +659,40 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
       },
       child: Scaffold(
         backgroundColor: style.background,
-        appBar: AppBar(
-          titleSpacing: 0,
-          title: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: peer.status.colorOf(context), width: 2),
-                ),
-                child: Center(
-                  child: Text(
-                    initialOf(peer.displayName),
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: peer.status.colorOf(context),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      peer.displayName,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      peer.subnick.isNotEmpty ? peer.subnick : peer.status.label,
-                      style: TextStyle(fontSize: 11, color: peer.status.colorOf(context)),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            IconButton(
-              tooltip: 'Mensajes temporales',
-              icon: Icon(_chatTimer == null ? Icons.timer_off_outlined : Icons.timer_outlined,
-                  color: _chatTimer == null ? null : Theme.of(context).colorScheme.primary),
-              onPressed: _chooseTimer,
-            ),
-            PopupMenuButton<String>(
-              onSelected: (v) {
-                switch (v) {
-                  case 'safety':
-                    _showSafetyNumber();
-                  case 'clear_both':
-                    _clearChat(both: true);
-                  case 'clear_me':
-                    _clearChat(both: false);
-                }
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'safety', child: Text('Número de seguridad')),
-                PopupMenuItem(value: 'clear_both', child: Text('Vaciar chat para ambos')),
-                PopupMenuItem(value: 'clear_me', child: Text('Vaciar chat solo para mí')),
-              ],
-            ),
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: FilledButton.tonalIcon(
-                onPressed: _nudgeCooldown > 0 ? null : _sendNudge,
-                icon: const Icon(Icons.bolt_rounded, size: 18),
-                label: Text(
-                  _nudgeCooldown > 0 ? '${_nudgeCooldown}s' : 'Nudge',
-                  style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 12, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ),
-          ],
+        appBar: ChatAppBar(
+          peer: peer,
+          nudgeCooldown: _nudgeCooldown,
+          timerLabel: _chatTimer == null ? null : _timerOptions[_chatTimer],
+          hasSpace: _space != null,
+          showDesign: _showDesign,
+          readingMode: AppearanceController.instance.readingMode,
+          onNudge: _sendNudge,
+          onOpenSpace: () => NudgeSpaceScreen.open(context, peer),
+          onMenu: (v) {
+            switch (v) {
+              case 'timer':
+                _chooseTimer();
+              case 'safety':
+                _showSafetyNumber();
+              case 'design':
+                _toggleDesign();
+              case 'reading':
+                AppearanceController.instance.setReadingMode(!AppearanceController.instance.readingMode);
+              case 'clear_both':
+                _clearChat(both: true);
+              case 'clear_me':
+                _clearChat(both: false);
+            }
+          },
         ),
         body: Column(
           children: [
             if (_identityChanged) _buildIdentityBanner(),
             Expanded(
-              child: _messages.isEmpty
+              // El diseño del contacto solo vive aquí: la lista de mensajes.
+              child: SpaceThemeScope(
+                design: design,
+                child: _messages.isEmpty
                   ? Center(
                       child: Text(
                         'Chat cifrado de extremo a extremo.\nNada se guarda en el servidor.',
@@ -687,10 +712,11 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
                         return GestureDetector(
                           key: ValueKey(msg.id),
                           onLongPress: msg.isNotice ? null : () => _onMessageLongPress(msg),
-                          child: _buildMessageItem(msg, style),
+                          child: Builder(builder: (context) => _buildMessageItem(msg, ChatStyle.of(context))),
                         );
                       },
                     ),
+              ),
             ),
             _buildComposer(),
           ],
@@ -700,16 +726,21 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
   }
 
   Widget _buildMessageItem(LocalMessage msg, ChatStyle style) {
-    // Avisos del sistema, Nudge y fotos siempre con el estilo base de la app.
+    // Avisos del sistema y Nudge siempre con el estilo base de la app, sobre
+    // un fondo opaco propio (también encima del fondo de un contacto).
     final base = ChatStyle.of(context);
     // 0. Aviso del sistema (p. ej. "Foto temporal vista")
     if (msg.isNotice) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Center(
-          child: Text(
-            '${msg.content} · ${_formatTime(msg.createdAt)}',
-            style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 11, color: base.meta),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(color: base.background, borderRadius: BorderRadius.circular(10)),
+            child: Text(
+              '${msg.content} · ${_formatTime(msg.createdAt)}',
+              style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 11, color: base.meta),
+            ),
           ),
         ),
       );
@@ -723,7 +754,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             decoration: BoxDecoration(
-              color: base.nudgePill,
+              color: Color.alphaBlend(base.nudgePill, base.background),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(color: base.nudgePillBorder),
             ),
@@ -762,7 +793,7 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
               const SizedBox(height: 2),
               Text(
                 _timeLabel(msg),
-                style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 10, color: base.meta),
+                style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 10, color: style.meta),
               ),
             ],
           ),
@@ -857,14 +888,154 @@ class _ChatScreenState extends State<ChatScreen> with SingleTickerProviderStateM
 // ============================================================================
 // LIENZO DE DIBUJO CON RECORTE AUTOMÁTICO A PNG TRANSPARENTE
 // ============================================================================
-class _DrawingCanvasSheet extends StatefulWidget {
-  const _DrawingCanvasSheet();
+/// S11: cabecera del chat pensada para 360 dp. Atrás (56) + título + Nudge
+/// (48) + menú (48); temporizador, número de seguridad, diseño del contacto y
+/// Modo Lectura van en el menú. Tocar el título abre el Nudge Space.
+class ChatAppBar extends StatelessWidget implements PreferredSizeWidget {
+  const ChatAppBar({
+    super.key,
+    required this.peer,
+    required this.nudgeCooldown,
+    required this.timerLabel,
+    required this.hasSpace,
+    required this.showDesign,
+    required this.readingMode,
+    required this.onNudge,
+    required this.onOpenSpace,
+    required this.onMenu,
+  });
+
+  final ContactProfile peer;
+  final int nudgeCooldown;
+  final String? timerLabel;
+  final bool hasSpace;
+  final bool showDesign;
+  final bool readingMode;
+  final VoidCallback onNudge;
+  final VoidCallback onOpenSpace;
+  final ValueChanged<String> onMenu;
 
   @override
-  State<_DrawingCanvasSheet> createState() => _DrawingCanvasSheetState();
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+
+  @override
+  Widget build(BuildContext context) {
+    return AppBar(
+      titleSpacing: 0,
+      title: Semantics(
+        button: true,
+        label: 'Ver el Nudge Space de ${peer.displayName}',
+        child: InkWell(
+          key: const Key('chat-header'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: onOpenSpace,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: NudgeLayout.touchTarget),
+            child: Row(
+              children: [
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: peer.status.colorOf(context), width: 2),
+                  ),
+                  child: Center(
+                    child: Text(
+                      initialOf(peer.displayName),
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: peer.status.colorOf(context),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        peer.displayName,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Row(
+                        children: [
+                          PresenceGlyph(status: peer.status, size: 10),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              peer.subnick.isNotEmpty ? peer.subnick : peer.status.label,
+                              style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (timerLabel != null)
+                            Icon(Icons.timer_outlined, size: 14, color: Theme.of(context).colorScheme.primary,
+                                semanticLabel: 'Mensajes temporales activos'),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        IconButton(
+          key: const Key('nudge-button'),
+          tooltip: nudgeCooldown > 0 ? 'Nudge en ${nudgeCooldown}s' : 'Enviar Nudge',
+          onPressed: nudgeCooldown > 0 ? null : onNudge,
+          icon: nudgeCooldown > 0
+              ? Badge(label: Text('$nudgeCooldown'), child: const Icon(Icons.bolt_rounded))
+              : const Icon(Icons.bolt_rounded),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'Más opciones',
+          onSelected: (v) => v == 'space' ? onOpenSpace() : onMenu(v),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 'space', child: Text('Ver Nudge Space')),
+            PopupMenuItem(
+              value: 'timer',
+              child: Text(timerLabel == null ? 'Mensajes temporales' : 'Mensajes temporales: $timerLabel'),
+            ),
+            const PopupMenuItem(value: 'safety', child: Text('Número de seguridad')),
+            if (hasSpace)
+              PopupMenuItem(
+                value: 'design',
+                child: Text(showDesign ? 'Usar mi tema' : 'Ver diseño de @${peer.username}'),
+              ),
+            PopupMenuItem(
+              value: 'reading',
+              child: Text(readingMode ? 'Salir del Modo Lectura' : 'Modo Lectura'),
+            ),
+            const PopupMenuDivider(),
+            const PopupMenuItem(value: 'clear_both', child: Text('Vaciar chat para ambos')),
+            const PopupMenuItem(value: 'clear_me', child: Text('Vaciar chat solo para mí')),
+          ],
+        ),
+        const SizedBox(width: 4),
+      ],
+    );
+  }
 }
 
-class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
+/// S13: lienzo de dibujo libre (público solo para las pruebas de diseño).
+@visibleForTesting
+class DrawingCanvasSheet extends StatefulWidget {
+  const DrawingCanvasSheet({super.key});
+
+  @override
+  State<DrawingCanvasSheet> createState() => _DrawingCanvasSheetState();
+}
+
+class _DrawingCanvasSheetState extends State<DrawingCanvasSheet> {
   final List<DrawingStroke> _strokes = [];
   List<Offset> _currentPoints = [];
   Color _selectedColor = const Color(0xFF00D4FF);
@@ -938,6 +1109,39 @@ class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
     Navigator.of(context).pop(byteData.buffer.asUint8List());
   }
 
+  static const _colorNames = ['Celeste', 'Blanco', 'Negro', 'Verde', 'Ámbar', 'Rojo'];
+
+  Widget _colorDot(BuildContext context, Color c) {
+    final active = c == _selectedColor;
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      selected: active,
+      label: 'Color ${_colorNames[_palette.indexOf(c)]}',
+      child: InkResponse(
+        onTap: () => setState(() => _selectedColor = c),
+        radius: 24,
+        child: SizedBox.square(
+          dimension: NudgeLayout.touchTarget,
+          child: Center(
+            child: Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: c,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: active ? scheme.primary : scheme.outline,
+                  width: active ? 3 : 1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final style = ChatStyle.of(context);
@@ -952,76 +1156,56 @@ class _DrawingCanvasSheetState extends State<_DrawingCanvasSheet> {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'DIBUJO LIBRE // PNG',
-                    style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 12, fontWeight: FontWeight.w600),
+                  Expanded(
+                    child: Text(
+                      'DIBUJO LIBRE // PNG',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontFamily: NudgeTheme.mono, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
                   ),
-                  Row(
-                    children: [
-                      IconButton(
-                        onPressed: _strokes.isEmpty
-                            ? null
-                            : () => setState(() => _strokes.removeLast()),
-                        icon: const Icon(Icons.undo_rounded),
-                        tooltip: 'Deshacer',
-                      ),
-                      IconButton(
-                        onPressed: _strokes.isEmpty
-                            ? null
-                            : () => setState(() => _strokes.clear()),
-                        icon: const Icon(Icons.delete_outline),
-                        tooltip: 'Limpiar',
-                      ),
-                      FilledButton.icon(
-                        onPressed: _strokes.isEmpty ? null : _exportCroppedPng,
-                        icon: const Icon(Icons.send_rounded, size: 16),
-                        label: const Text('Enviar'),
-                      ),
-                    ],
+                  IconButton(
+                    onPressed: _strokes.isEmpty ? null : () => setState(() => _strokes.removeLast()),
+                    icon: const Icon(Icons.undo_rounded),
+                    tooltip: 'Deshacer',
                   ),
+                  IconButton(
+                    onPressed: _strokes.isEmpty ? null : () => setState(() => _strokes.clear()),
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: 'Limpiar',
+                  ),
+                  FilledButton.icon(
+                    onPressed: _strokes.isEmpty ? null : _exportCroppedPng,
+                    icon: const Icon(Icons.send_rounded, size: 16),
+                    label: const Text('Enviar'),
+                  ),
+                ],
+              ),
+            ),
+            // S13: paleta y grosor en dos filas; cada color con 48 x 48 dp de
+            // área táctil, en un Wrap para que nunca se desborde a 360 dp.
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(
+                key: const Key('drawing-palette'),
+                alignment: WrapAlignment.center,
+                children: [
+                  for (final c in _palette) _colorDot(context, c),
                 ],
               ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: _palette.map((c) {
-                      final active = c == _selectedColor;
-                      return GestureDetector(
-                        onTap: () => setState(() => _selectedColor = c),
-                        child: Container(
-                          margin: const EdgeInsets.only(right: 10),
-                          width: 26,
-                          height: 26,
-                          decoration: BoxDecoration(
-                            color: c,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: active ? Theme.of(context).colorScheme.primary : Colors.grey.withValues(alpha: 0.4),
-                              width: active ? 3 : 1,
-                            ),
-                          ),
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                  SegmentedButton<double>(
-                    segments: const [
-                      ButtonSegment(value: 3.0, label: Text('Fino')),
-                      ButtonSegment(value: 6.5, label: Text('Medio')),
-                      ButtonSegment(value: 11.0, label: Text('Grueso')),
-                    ],
-                    selected: {_strokeWidth},
-                    onSelectionChanged: (s) => setState(() => _strokeWidth = s.first),
-                  ),
+              child: SegmentedButton<double>(
+                segments: const [
+                  ButtonSegment(value: 3.0, label: Text('Fino')),
+                  ButtonSegment(value: 6.5, label: Text('Medio')),
+                  ButtonSegment(value: 11.0, label: Text('Grueso')),
                 ],
+                selected: {_strokeWidth},
+                onSelectionChanged: (s) => setState(() => _strokeWidth = s.first),
               ),
             ),
             Expanded(

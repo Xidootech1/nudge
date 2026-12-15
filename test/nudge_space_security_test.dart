@@ -2,10 +2,17 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 // Ajusta el nombre del paquete si en pubspec.yaml es distinto de `nudge`.
 import 'package:nudge/core/font_registry.dart';
+import 'package:nudge/core/theme.dart';
 import 'package:nudge/features/nudge_space/nudge_space.dart';
+import 'package:nudge/screens/lock_screen.dart';
+import 'package:nudge/screens/nudge_space_screen.dart';
+import 'package:nudge/services/chat_service.dart';
+import 'package:nudge/widgets/security_widgets.dart';
 
 import 'support/space_fixtures.dart';
 
@@ -298,15 +305,128 @@ void main() {
       },
     );
 
-    test(
-      'TODO Fase 3: widget test de aislamiento de Theme en LockScreen, D10/D11 y reproductor pausado',
-      () {
-        // Claude debe montar un tema hostil (#FFFF00 sobre #FFFF00) y comprobar:
-        // 1. LockScreen (S23) usa Theme base y fondo con alpha == 255.
-        // 2. Banner de llave cambiada y diálogo D10/D11 mantienen IBMPlexMono.
-        // 3. Reproductor de música de Nudge Space arranca con isPlaying == false.
-      },
-      skip: 'Conectar a los widgets reales al finalizar Fase 3',
-    );
+    // Fase 3: el tema hostil (#FFFF00 sobre #FFFF00, bordes magenta) llega
+    // por el camino real: paquete → parse → SpaceDesign.resolve →
+    // SpaceThemeScope, montado como en la app (MaterialApp + SecureBaseTheme).
+    group('Fase 3: aislamiento del tema del contacto en los widgets reales', () {
+      const peer = ContactProfile(
+        id: 'peer-1',
+        username: 'ana',
+        displayName: 'Ana',
+        subnick: '',
+        status: NudgeStatus.available,
+        relationStatus: 'accepted',
+      );
+
+      NudgeSpace hostileSpace() {
+        final m = baseManifest();
+        m['color'] = {'dark': hostileColors(), 'light': hostileColors()};
+        return parse(buildPackage(manifest: m));
+      }
+
+      SpaceDesign hostileDesign() => SpaceDesign.resolve(
+            hostileSpace(),
+            brightness: Brightness.light,
+            viewerEInk: false,
+            readingMode: false,
+          )!;
+
+      Widget inApp(Widget child) => MaterialApp(
+            theme: NudgeTheme.light,
+            builder: (context, c) => SecureBaseTheme(data: Theme.of(context), child: c!),
+            home: SpaceThemeScope(design: hostileDesign(), child: child),
+          );
+
+      TextStyle styleOf(WidgetTester tester, Finder f) => tester.renderObject<RenderParagraph>(f).text.style!;
+
+      test('el diseño del contacto de verdad es hostil (control)', () {
+        final d = hostileDesign();
+        expect(d.theme.scaffoldBackgroundColor, contactYellow);
+        expect(d.palette.bg, contactYellow);
+      });
+
+      testWidgets('dentro del Space el tema es el del contacto (control)', (tester) async {
+        await tester.pumpWidget(inApp(const Text('dentro')));
+        final t = Theme.of(tester.element(find.text('dentro')));
+        expect(t.scaffoldBackgroundColor, contactYellow);
+        expect(t.scaffoldBackgroundColor, isNot(NudgeTheme.light.scaffoldBackgroundColor));
+      });
+
+      testWidgets('LockScreen (S23) usa el tema base y fondo con alpha 255', (tester) async {
+        await tester.pumpWidget(inApp(const LockScreen()));
+        await tester.pump();
+        final base = NudgeTheme.light;
+        final title = find.text('Nudge está bloqueado');
+        expect(title, findsOneWidget);
+        final theme = Theme.of(tester.element(title));
+        expect(theme.scaffoldBackgroundColor, base.scaffoldBackgroundColor);
+        expect(theme.colorScheme.primary, base.colorScheme.primary);
+        expect(isContactColor(theme.colorScheme.onSurface), isFalse);
+
+        final material = tester.widget<Material>(find.ancestor(of: title, matching: find.byType(Material)).first);
+        expect(material.color, isNotNull);
+        expect((material.color!.a * 255).round(), 255);
+        expect(isContactColor(material.color), isFalse);
+        expect(styleOf(tester, title).fontFamily, NudgeTheme.mono);
+        expect(isContactColor(styleOf(tester, title).color), isFalse);
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('el aviso de llave cambiada (D11) mantiene IBMPlexMono y colores base', (tester) async {
+        await tester.pumpWidget(inApp(
+          Scaffold(body: IdentityChangedBanner(peerName: 'Ana', onShowNumber: () {}, onAccept: () {})),
+        ));
+        final heading = find.text(IdentityChangedBanner.heading);
+        expect(heading, findsOneWidget);
+        expect(styleOf(tester, heading).fontFamily, NudgeTheme.mono);
+        expect(isContactColor(styleOf(tester, heading).color), isFalse);
+        final box = tester.widget<Container>(find.byKey(IdentityChangedBanner.boxKey));
+        final deco = box.decoration! as BoxDecoration;
+        expect(isContactColor(deco.color), isFalse);
+        expect((deco.color!.a * 255).round(), 255);
+      });
+
+      testWidgets('el número de seguridad (D10) mantiene IBMPlexMono y colores base', (tester) async {
+        const number = '123456789012345678901234567890123456789012345678901234567890';
+        await tester.pumpWidget(inApp(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => SafetyNumberDialog.show(context, peerName: 'Ana', number: number),
+                  child: const Text('abrir'),
+                ),
+              ),
+            ),
+          ),
+        ));
+        await tester.tap(find.text('abrir'));
+        await tester.pumpAndSettle();
+        final editable = tester.widget<EditableText>(
+            find.descendant(of: find.byType(SelectableText), matching: find.byType(EditableText)));
+        expect(editable.style.fontFamily, NudgeTheme.mono);
+        expect(isContactColor(editable.style.color), isFalse);
+        final dialogMaterial = tester.widget<Material>(
+            find.descendant(of: find.byType(AlertDialog), matching: find.byType(Material)).first);
+        expect(isContactColor(dialogMaterial.color), isFalse);
+        expect((dialogMaterial.color!.a * 255).round(), 255);
+      });
+
+      testWidgets('la música del Nudge Space arranca con isPlaying == false', (tester) async {
+        await tester.pumpWidget(MaterialApp(
+          theme: NudgeTheme.light,
+          builder: (context, c) => SecureBaseTheme(data: Theme.of(context), child: c!),
+          home: NudgeSpaceView(peer: peer, space: hostileSpace(), showDesign: true),
+        ));
+        await tester.pump();
+        final player = find.byType(SpaceAudioPlayer);
+        expect(player, findsOneWidget);
+        final state = tester.state<SpaceAudioPlayerState>(player);
+        expect(state.controller.isPlaying, isFalse);
+        expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+        expect(find.byIcon(Icons.pause_rounded), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      });
+    });
   });
 }
