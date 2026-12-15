@@ -3,8 +3,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 /// Motor de audio. Recibe solo bytes que ya están en memoria: no hay forma de
-/// pasarle una dirección. El plugin real (just_audio u otro) se elige en la
-/// fase de audio del plan; mientras tanto [SilentAudioBackend] no suena.
+/// pasarle una dirección. El real es `AudioplayersSpaceBackend`
+/// (lib/services/space_audio_backend.dart); [SilentAudioBackend] no suena y
+/// es el de las pruebas.
 abstract class SpaceAudioBackend {
   Future<void> play(Uint8List bytes, {bool loop = true});
   Future<void> pause();

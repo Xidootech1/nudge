@@ -41,6 +41,18 @@ enum SpaceRejectReason {
 
   /// Dimensiones o cuadros por encima de lo seguro.
   resolution,
+
+  /// Un audio dura más de lo permitido para su función.
+  tooLong,
+
+  /// El archivo no coincide con su huella SHA-256 de space.json.
+  badHash,
+
+  /// space.json es de una versión más nueva de Nudge: se guarda sin aplicar.
+  unsupportedVersion,
+
+  /// El paquete es más viejo que el que ya está guardado (anti-rollback).
+  staleRevision,
 }
 
 /// Rechazo controlado: nunca se lanza otra cosa desde el parser.

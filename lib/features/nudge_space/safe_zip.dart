@@ -210,3 +210,62 @@ int _crc32(Uint8List data) {
   }
   return c ^ 0xFFFFFFFF;
 }
+
+/// Escribe un zip sin comprimir ("stored"): WebP, Opus y MP3 ya vienen
+/// comprimidos, y así el lector no tiene nada que inflar. Nombres en el orden
+/// dado, sin fechas (el paquete no revela cuándo se armó).
+Uint8List writeStoredZip(List<(String, Uint8List)> files) {
+  final out = BytesBuilder(copy: false);
+  final central = BytesBuilder(copy: false);
+  void u16(BytesBuilder b, int v) => b.add([v & 0xFF, (v >> 8) & 0xFF]);
+  void u32(BytesBuilder b, int v) => b.add([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF]);
+  for (final (name, data) in files) {
+    final n = utf8.encode(name);
+    final crc = _crc32(data);
+    final offset = out.length;
+    u32(out, 0x04034b50);
+    u16(out, 20); // versión necesaria
+    u16(out, 0x0800); // nombres en UTF-8
+    u16(out, 0); // stored
+    u16(out, 0);
+    u16(out, 0x21); // 1980-01-01
+    u32(out, crc);
+    u32(out, data.length);
+    u32(out, data.length);
+    u16(out, n.length);
+    u16(out, 0);
+    out.add(n);
+    out.add(data);
+
+    u32(central, 0x02014b50);
+    u16(central, 20);
+    u16(central, 20);
+    u16(central, 0x0800);
+    u16(central, 0);
+    u16(central, 0);
+    u16(central, 0x21);
+    u32(central, crc);
+    u32(central, data.length);
+    u32(central, data.length);
+    u16(central, n.length);
+    u16(central, 0);
+    u16(central, 0);
+    u16(central, 0);
+    u16(central, 0);
+    u32(central, 0);
+    u32(central, offset);
+    central.add(n);
+  }
+  final cdOffset = out.length;
+  final cd = central.toBytes();
+  out.add(cd);
+  u32(out, 0x06054b50);
+  u16(out, 0);
+  u16(out, 0);
+  u16(out, files.length);
+  u16(out, files.length);
+  u32(out, cd.length);
+  u32(out, cdOffset);
+  u16(out, 0);
+  return out.toBytes();
+}

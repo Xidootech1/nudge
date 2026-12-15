@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -10,13 +11,17 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:cryptography/cryptography.dart' show SecretBoxAuthenticationError;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../core/appearance_controller.dart';
 import '../core/theme.dart';
+import '../features/nudge_space/nudge_space.dart'
+    show NudgeSpacePackage, SpaceLimits, SpacePackageException, sha256Hex;
 import 'crypto_service.dart';
 import 'device_service.dart';
 import 'local_db_service.dart';
 import 'notification_service.dart';
 import 'push_service.dart';
 import 'signal/signal_service.dart';
+import 'space_store.dart';
 import 'two_factor_service.dart';
 
 class ContactProfile {
@@ -372,6 +377,11 @@ class ChatService {
         await _supabase.from('pending_messages').delete().eq('id', msgId);
         return;
       }
+      // Un Nudge Space no es un mensaje del chat: se guarda aparte.
+      if (msgType == 'drawing' && kind == 'space') {
+        await _receiveSpace(chatPeer, msgId, mediaPath, payload, fromMe: fromMe);
+        return;
+      }
       final opts = MessageOptions.fromPayload(payload);
 
       // Fotos y dibujos viajan igual ('drawing' en el servidor); solo el
@@ -425,6 +435,7 @@ class ChatService {
       await _supabase.from('pending_messages').delete().eq('id', msgId);
 
       _incomingController.add(localMsg);
+      if (!fromMe) unawaited(_maybeRequestSpace(chatPeer, payload['sp']));
 
       if (fromMe) {
         if (pending != null) await _downloadMedia(pending);
@@ -466,6 +477,9 @@ class ChatService {
         await _localDb.deleteByRefs(chatPeer, refs, mine: fromMe);
       case 'clear':
         await _localDb.clearChat(chatPeer);
+      case 'space_req':
+        if (!fromMe) await _answerSpaceRequest(chatPeer, payload['rev']);
+        return;
       default:
         return; // Orden desconocida (de una versión más nueva): se ignora.
     }
@@ -593,9 +607,196 @@ class ChatService {
       for (final media in await _localDb.getPendingMedia()) {
         await _downloadMedia(media);
       }
+      for (final space in await _localDb.getPendingSpaces()) {
+        await _downloadSpace(space);
+      }
     } catch (e) {
       debugPrint('No se pudieron reintentar los dibujos: $e');
     }
+  }
+
+  // ───────────── Nudge Space ─────────────
+
+  final _spaceChangedController = StreamController<String>.broadcast();
+
+  /// Avisa el id del contacto cuyo Nudge Space cambió (llegó o se borró).
+  Stream<String> get onSpaceChanged => _spaceChangedController.stream;
+
+  SpaceStore _spaceStore() => SpaceStore.instance..setAccount(currentUserId);
+
+  /// Envía mi Nudge Space publicado a [peer] (solo a sus dispositivos: los
+  /// míos no lo necesitan). El paquete viaja como cualquier archivo: cifrado
+  /// con una llave aleatoria que va dentro del mensaje de Signal.
+  Future<bool> sendSpace(ContactProfile peer) async {
+    final pub = await _spaceStore().published();
+    if (pub == null) return false;
+    final encrypted = await _crypto.encryptWithRandomKey(pub.bytes);
+    await _sendSignal(
+      peer: peer,
+      msgType: 'drawing',
+      payload: {
+        'b': '',
+        't': 'space',
+        'rev': pub.rev,
+        'h': pub.hash,
+        'sz': pub.bytes.length,
+        'k': encrypted.keyBase64,
+        'n': encrypted.nonceBase64,
+      },
+      file: encrypted.bytes,
+      includeOwnCopies: false,
+    );
+    return true;
+  }
+
+  /// ¿Debo mostrar (y por lo tanto descargar) el diseño de [peerId]?
+  Future<bool> _wantsSpaceOf(String peerId) async {
+    if (!AppearanceController.instance.showContactDesigns) return false;
+    return (await _localDb.getPeerSpace(peerId))?.showDesign ?? true;
+  }
+
+  /// Llegó el anuncio de un paquete. Primero se guarda en la bóveda (regla 7:
+  /// Signal no deja descifrar dos veces), luego se baja y se valida.
+  Future<void> _receiveSpace(String peerId, String msgId, String? mediaPath, Map<String, dynamic> payload,
+      {required bool fromMe}) async {
+    final rev = payload['rev'];
+    final hash = payload['h'];
+    final size = payload['sz'];
+    final key = payload['k'];
+    final nonce = payload['n'];
+    final valid = !fromMe &&
+        rev is int &&
+        rev > 0 &&
+        hash is String &&
+        RegExp(r'^[0-9a-f]{64}$').hasMatch(hash) &&
+        size is int &&
+        size > 0 &&
+        size <= SpaceLimits.maxPackageBytes &&
+        key is String &&
+        nonce is String &&
+        mediaPath != null &&
+        mediaPath.isNotEmpty;
+    // Inválido, rev vieja (anti-reversión) o diseños apagados: se descarta.
+    if (!valid || !await _wantsSpaceOf(peerId) ||
+        !await _localDb.setPendingSpace(PendingSpace(peerId, rev, mediaPath, key, nonce, hash))) {
+      await _deleteEnvelope(msgId, mediaPath);
+      return;
+    }
+    await _supabase.from('pending_messages').delete().eq('id', msgId);
+    await _downloadSpace(PendingSpace(peerId, rev, mediaPath, key, nonce, hash));
+  }
+
+  final Set<String> _downloadingSpaces = {};
+
+  Future<void> _downloadSpace(PendingSpace s) async {
+    if (!_downloadingSpaces.add(s.peerId)) return;
+    Future<void> drop() async {
+      await _localDb.dropPendingSpace(s.peerId, s.rev);
+      try {
+        await _supabase.storage.from('encrypted-drawings').remove([s.remotePath]);
+      } catch (_) {}
+    }
+
+    try {
+      final encrypted = await _supabase.storage.from('encrypted-drawings').download(s.remotePath);
+      // Cifrado = paquete + 16 bytes de etiqueta; nada más grande se descifra.
+      if (encrypted.length > SpaceLimits.maxPackageBytes + 64) {
+        await drop();
+        return;
+      }
+      final pkg = await _crypto.decryptWithKey(
+        encryptedData: encrypted,
+        keyBase64: s.keyBase64,
+        nonceBase64: s.nonceBase64,
+      );
+      if (sha256Hex(pkg) != s.hash) {
+        await drop();
+        return;
+      }
+      // Validación completa fuera del hilo de la pantalla.
+      final rev = await Isolate.run(() => NudgeSpacePackage.parse(pkg).manifest.rev);
+      if (rev != s.rev) {
+        await drop();
+        return;
+      }
+      await _localDb.storePeerSpace(s.peerId, s.rev, s.hash, pkg);
+      try {
+        await _supabase.storage.from('encrypted-drawings').remove([s.remotePath]);
+      } catch (_) {}
+      _spaceChangedController.add(s.peerId);
+    } on StorageException catch (e) {
+      if (e.statusCode == '404' || e.statusCode == '400') {
+        await drop();
+      } else {
+        debugPrint('Nudge Space pendiente, se reintentará: ${e.message}');
+      }
+    } on SecretBoxAuthenticationError {
+      await drop();
+    } on SpacePackageException catch (e) {
+      debugPrint('Nudge Space rechazado: $e');
+      await drop();
+    } on FormatException {
+      await drop();
+    } catch (e) {
+      debugPrint('Nudge Space pendiente, se reintentará: $e');
+    } finally {
+      _downloadingSpaces.remove(s.peerId);
+    }
+  }
+
+  /// Un mensaje anunció la rev [announced] del Space del contacto: si es más
+  /// nueva que la mía, se la pido (una vez por rev, pocas veces al día).
+  Future<void> _maybeRequestSpace(String peerId, Object? announced) async {
+    try {
+      if (announced is! int || announced < 1) return;
+      final cached = await _localDb.getPeerSpace(peerId);
+      if ((cached?.rev ?? 0) >= announced || (cached?.pending?.rev ?? 0) >= announced) return;
+      if (!await _wantsSpaceOf(peerId)) return;
+      if (!await _localDb.claimSpaceRequest(peerId, announced)) return;
+      await _sendSignal(
+        peer: _bareProfile(peerId),
+        msgType: 'text',
+        payload: {'x': 'space_req', 'rev': announced},
+        includeOwnCopies: false,
+      );
+    } catch (e) {
+      debugPrint('No se pudo pedir el Nudge Space: $e');
+    }
+  }
+
+  /// El contacto pidió mi Space: se envía si tengo uno al menos tan nuevo
+  /// como el que pidió, con el mismo límite por contacto y día.
+  Future<void> _answerSpaceRequest(String peerId, Object? asked) async {
+    try {
+      final pub = await _spaceStore().published();
+      if (pub == null || (asked is int && asked > pub.rev)) return;
+      if (!await _localDb.claimSpaceSend(peerId, pub.rev)) return;
+      await sendSpace(_bareProfile(peerId));
+    } catch (e) {
+      debugPrint('No se pudo enviar el Nudge Space: $e');
+    }
+  }
+
+  /// Para cifrar solo hace falta el id.
+  ContactProfile _bareProfile(String id) => ContactProfile(
+        id: id,
+        username: '',
+        displayName: '',
+        subnick: '',
+        status: NudgeStatus.values.first,
+        relationStatus: 'accepted',
+      );
+
+  /// Paquete del contacto (ya validado al llegar), o null si no hay o si su
+  /// diseño está apagado.
+  Future<Uint8List?> peerSpacePackage(String peerId) async {
+    if (!await _wantsSpaceOf(peerId)) return null;
+    return (await _localDb.getPeerSpace(peerId))?.package;
+  }
+
+  Future<void> setShowPeerDesign(String peerId, bool show) async {
+    await _localDb.setShowPeerDesign(peerId, show);
+    _spaceChangedController.add(peerId);
   }
 
   /// Envía texto o Nudge cifrado E2EE.
@@ -737,7 +938,14 @@ class ChatService {
     required String msgType,
     required Map<String, dynamic> payload,
     Uint8List? file,
+    bool includeOwnCopies = true,
   }) async {
+    // Los mensajes normales anuncian la rev de mi Nudge Space, para que el
+    // contacto lo pida si tiene una más vieja (las órdenes no la llevan).
+    if (payload['x'] == null && payload['t'] != 'space') {
+      final rev = (await _spaceStore().published())?.rev;
+      if (rev != null) payload = {...payload, 'sp': rev};
+    }
     final List<DeviceEnvelope> toPeer;
     final List<DeviceEnvelope> toMine;
     try {
@@ -745,8 +953,10 @@ class ChatService {
       if (toPeer.isEmpty) {
         throw Exception('Tu contacto necesita abrir la versión nueva de Nudge para recibir mensajes.');
       }
-      toMine = await _signal.encryptForUser(
-          currentUserId, Uint8List.fromList(utf8.encode(jsonEncode({...payload, 'sy': peer.id}))));
+      toMine = includeOwnCopies
+          ? await _signal.encryptForUser(
+              currentUserId, Uint8List.fromList(utf8.encode(jsonEncode({...payload, 'sy': peer.id}))))
+          : const [];
     } on DeviceRemovedException {
       _onDeviceRemoved();
       rethrow;
@@ -963,6 +1173,9 @@ class ChatService {
       'blocker_id': currentUserId,
       'blocked_id': peerId,
     });
+    // Su diseño se borra de este teléfono.
+    await _localDb.deletePeerSpace(peerId);
+    _spaceChangedController.add(peerId);
   }
 
   /// Reporta a un usuario con opción de adjuntar últimos 5 mensajes descifrados.
@@ -1030,6 +1243,7 @@ class ChatService {
     }
 
     await _signal.reset();
+    await _spaceStore().wipe();
     await _localDb.wipeLocalVault();
     // Dibujos sueltos de versiones anteriores, si quedara alguno.
     final legacyDrawings =

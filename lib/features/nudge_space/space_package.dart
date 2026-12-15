@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
+
+import 'package:cryptography/dart.dart';
 
 import 'safe_zip.dart';
 import 'space_exception.dart';
@@ -10,20 +13,30 @@ import 'space_media.dart';
 class NudgeSpace {
   final SpaceManifest manifest;
 
-  /// Bytes de cada archivo usado por space.json (ruta → contenido).
+  /// Bytes de cada archivo usado por space.json (nombre → contenido).
   final Map<String, Uint8List> files;
 
-  /// Formato y medidas leídos de la cabecera de cada archivo.
+  /// Formato, medidas y duración leídos de la cabecera de cada archivo.
   final Map<String, SpaceMediaInfo> media;
 
   const NudgeSpace(this.manifest, this.files, this.media);
 }
 
-/// Lee y valida un paquete .nudgespace (zip con space.json y sus archivos).
+/// SHA-256 en hexadecimal (minúsculas).
+String sha256Hex(List<int> data) {
+  final bytes = const DartSha256().hashSync(data).bytes;
+  final sb = StringBuffer();
+  for (final b in bytes) {
+    sb.write(b.toRadixString(16).padLeft(2, '0'));
+  }
+  return sb.toString();
+}
+
+/// Lee, valida y arma paquetes .nudgespace (zip con space.json y sus archivos).
 ///
 /// Funciona solo en memoria: no abre conexiones, no lee ni escribe disco y no
-/// decodifica imágenes (solo mira cabeceras). Cualquier problema termina en
-/// [SpacePackageException]; nada más se escapa.
+/// decodifica imágenes ni audio (solo mira cabeceras). Cualquier problema
+/// termina en [SpacePackageException]; nada más se escapa.
 class NudgeSpacePackage {
   NudgeSpacePackage._();
 
@@ -51,18 +64,11 @@ class NudgeSpacePackage {
 
     final byName = <String, SafeZipEntry>{};
     for (final e in zip.entries) {
-      final name = e.isDirectory ? e.name.substring(0, e.name.length - 1) : e.name;
-      validatePath(name);
-      if (e.isDirectory) {
-        if (e.declaredSize != 0) {
-          throw const SpacePackageException(SpaceRejectReason.badZip, 'Carpeta con contenido');
-        }
-        continue;
+      if (e.name != manifestName) validatePath(e.name);
+      if (byName.containsKey(e.name)) {
+        throw SpacePackageException(SpaceRejectReason.badZip, 'Nombre repetido: ${e.name}');
       }
-      if (byName.containsKey(name)) {
-        throw SpacePackageException(SpaceRejectReason.badZip, 'Nombre repetido: $name');
-      }
-      byName[name] = e;
+      byName[e.name] = e;
     }
 
     var inflated = 0;
@@ -85,27 +91,26 @@ class NudgeSpacePackage {
     }
     final manifest = SpaceManifest.parse(take(manifestEntry, SpaceLimits.maxManifestBytes));
 
-    // Qué archivo cumple qué función. Primero el tipo, luego duplicados y
-    // existencia: todo antes de extraer nada más.
+    // Qué archivo cumple qué función. Primero el tipo, luego la existencia:
+    // todo antes de extraer nada más.
     final roles = <String, SpaceAssetRole>{};
     void use(String? path, SpaceAssetRole role) {
       if (path == null) return;
       checkExtension(path, role);
-      if (roles.containsKey(path) || path == manifestName) {
-        throw SpacePackageException(SpaceRejectReason.badManifest, '$path se usa dos veces');
-      }
       if (!byName.containsKey(path)) {
         throw SpacePackageException(SpaceRejectReason.missingFile, 'Falta $path en el paquete');
       }
       roles[path] = role;
     }
 
-    use(manifest.background, SpaceAssetRole.background);
-    use(manifest.audio, SpaceAssetRole.audioLoop);
-    use(manifest.nudgeSound, SpaceAssetRole.nudgeSound);
+    use(manifest.wallpaper, SpaceAssetRole.wallpaper);
+    use(manifest.banner, SpaceAssetRole.banner);
     for (final s in manifest.stickers) {
       use(s, SpaceAssetRole.sticker);
     }
+    use(manifest.nudgeSound, SpaceAssetRole.nudgeSound);
+    use(manifest.messageSound, SpaceAssetRole.messageSound);
+    use(manifest.music?.file, SpaceAssetRole.profileMusic);
     for (final name in byName.keys) {
       if (name != manifestName && !roles.containsKey(name)) {
         throw SpacePackageException(SpaceRejectReason.unknownFile, '$name no lo usa space.json');
@@ -116,9 +121,49 @@ class NudgeSpacePackage {
     final media = <String, SpaceMediaInfo>{};
     roles.forEach((path, role) {
       final data = take(byName[path]!, role.maxBytes);
+      if (sha256Hex(data) != manifest.sha256[path]) {
+        throw SpacePackageException(SpaceRejectReason.badHash, '$path no coincide con su huella');
+      }
       media[path] = inspectMedia(path, data, role);
       files[path] = data;
     });
     return NudgeSpace(manifest, Map.unmodifiable(files), Map.unmodifiable(media));
+  }
+
+  /// Arma un paquete: calcula las huellas, escribe space.json canónico y los
+  /// archivos sin comprimir, y lo vuelve a validar con [parse] antes de
+  /// devolverlo (lo que sale de aquí pasa los mismos controles que lo que llega).
+  static Uint8List build(SpaceManifest draft, Map<String, Uint8List> files) {
+    final used = draft.files;
+    final missing = used.where((f) => !files.containsKey(f)).toList();
+    if (missing.isNotEmpty) {
+      throw SpacePackageException(SpaceRejectReason.missingFile, 'Faltan ${missing.join(', ')}');
+    }
+    final manifest = SpaceManifest(
+      rev: draft.rev,
+      name: draft.name,
+      baseTheme: draft.baseTheme,
+      eInkMode: draft.eInkMode,
+      headline: draft.headline,
+      bio: draft.bio,
+      colors: draft.colors,
+      displayFont: draft.displayFont,
+      bodyFont: draft.bodyFont,
+      fontFellBack: false,
+      wallpaper: draft.wallpaper,
+      banner: draft.banner,
+      stickers: draft.stickers,
+      nudgeSound: draft.nudgeSound,
+      messageSound: draft.messageSound,
+      music: draft.music,
+      sha256: {for (final f in used) f: sha256Hex(files[f]!)},
+      tokensVersion: draft.tokensVersion,
+    );
+    final zip = writeStoredZip([
+      (manifestName, Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson())))),
+      for (final f in used) (f, files[f]!),
+    ]);
+    parse(zip);
+    return zip;
   }
 }

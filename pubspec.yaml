@@ -53,6 +53,7 @@ dependencies:
   local_auth: ^3.0.2
   qr_flutter: ^4.1.0
   device_info_plus: ^13.3.0
+  audioplayers: ^6.8.1
 
 dev_dependencies:
   flutter_test:
