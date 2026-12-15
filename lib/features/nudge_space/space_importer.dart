@@ -66,6 +66,10 @@ class SpaceImporter {
       );
     }
 
+    // Antes de decodificar: un GIF chico en bytes puede ocupar gigas en memoria.
+    if (info.width * info.height * (animated ? info.frames : 1) > SpaceLimits.maxImportPixels) {
+      throw SpacePackageException(SpaceRejectReason.resolution, '$name: demasiados píxeles para importar');
+    }
     img.Image? decoded;
     try {
       decoded = animated ? img.decodeImage(bytes) : img.decodeImage(bytes, frame: 0);

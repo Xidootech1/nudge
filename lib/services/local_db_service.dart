@@ -620,7 +620,7 @@ class LocalDbService {
       peerId: r['peer_id'] as String,
       rev: r['rev'] as int,
       hash: r['hash'] as String?,
-      package: r['pkg'] as Uint8List?,
+      package: r.containsKey('pkg') ? r['pkg'] as Uint8List? : null,
       showDesign: (r['show_design'] as int) == 1,
       pending: pendingRev == null
           ? null
@@ -629,29 +629,42 @@ class LocalDbService {
     );
   }
 
-  Future<PeerSpace?> getPeerSpace(String peerId) async {
-    final rows = await (await database).query('peer_spaces', where: 'peer_id = ?', whereArgs: [peerId]);
+  static const _peerSpaceMeta = [
+    'peer_id', 'rev', 'hash', 'show_design', 'pending_rev', 'pending_path', 'pending_key', //
+    'pending_nonce', 'pending_hash',
+  ];
+
+  /// Datos del Space del contacto. El paquete (hasta 1.5 MB que SQLCipher
+  /// tiene que descifrar) solo se lee con [withPackage].
+  Future<PeerSpace?> getPeerSpace(String peerId, {bool withPackage = false}) async {
+    final rows = await (await database).query('peer_spaces',
+        columns: withPackage ? null : _peerSpaceMeta, where: 'peer_id = ?', whereArgs: [peerId]);
     return rows.isEmpty ? null : _peerSpaceFrom(rows.first);
   }
 
   /// Guarda el anuncio de un paquete antes de bajarlo (Signal no deja
-  /// descifrar dos veces). Devuelve false si su rev no es más nueva que la
-  /// guardada o que la pendiente: anti-reversión.
-  Future<bool> setPendingSpace(PendingSpace s) async {
+  /// descifrar dos veces). Devuelve null si su rev no es más nueva que la
+  /// guardada o que la pendiente (anti-reversión); si no, la ruta del
+  /// pendiente que reemplazó ('' si no había), para borrarla del bucket.
+  Future<String?> setPendingSpace(PendingSpace s) async {
     final db = await database;
     return db.transaction((txn) async {
       await _ensurePeerSpace(txn, s.peerId);
+      final before = await txn.query('peer_spaces',
+          columns: ['pending_path'], where: 'peer_id = ?', whereArgs: [s.peerId]);
+      final replaced = before.first['pending_path'] as String?;
       final n = await txn.rawUpdate(
         'UPDATE peer_spaces SET pending_rev = ?, pending_path = ?, pending_key = ?, pending_nonce = ?, '
         'pending_hash = ? WHERE peer_id = ? AND rev < ? AND (pending_rev IS NULL OR pending_rev < ?)',
         [s.rev, s.remotePath, s.keyBase64, s.nonceBase64, s.hash, s.peerId, s.rev, s.rev],
       );
-      return n == 1;
+      return n == 1 ? (replaced ?? '') : null;
     });
   }
 
   Future<List<PendingSpace>> getPendingSpaces() async {
-    final rows = await (await database).query('peer_spaces', where: 'pending_rev IS NOT NULL');
+    final rows = await (await database)
+        .query('peer_spaces', columns: _peerSpaceMeta, where: 'pending_rev IS NOT NULL');
     return [for (final r in rows) _peerSpaceFrom(r).pending!];
   }
 
@@ -706,16 +719,18 @@ class LocalDbService {
   /// [maxSpaceRequestsPerDay] al día. Si sí, queda anotado.
   Future<bool> claimSpaceRequest(String peerId, int rev) => _claim(peerId, rev, 'asked');
 
-  /// ¿Respondo a un pedido de [peerId] con mi rev [rev]? Mismo límite.
-  Future<bool> claimSpaceSend(String peerId, int rev) => _claim(peerId, rev, 'sent');
+  /// ¿Respondo a un pedido de [peerId]? Solo el límite diario: la misma rev
+  /// puede volver a hacer falta (un dispositivo nuevo, un desbloqueo, los
+  /// diseños que estaban apagados).
+  Future<bool> claimSpaceSend(String peerId, int rev) => _claim(peerId, rev, 'sent', oncePerRev: false);
 
-  Future<bool> _claim(String peerId, int rev, String col) async {
+  Future<bool> _claim(String peerId, int rev, String col, {bool oncePerRev = true}) async {
     final db = await database;
     final today = utcStamp(DateTime.now()).substring(0, 10);
     return db.transaction((txn) async {
       await _ensurePeerSpace(txn, peerId);
       final r = (await txn.query('peer_spaces', where: 'peer_id = ?', whereArgs: [peerId])).first;
-      if (r['${col}_rev'] == rev) return false;
+      if (oncePerRev && r['${col}_rev'] == rev) return false;
       final count = r['${col}_day'] == today ? r['${col}_count'] as int : 0;
       if (count >= maxSpaceRequestsPerDay) return false;
       await txn.update('peer_spaces', {'${col}_rev': rev, '${col}_day': today, '${col}_count': count + 1},

@@ -1157,6 +1157,9 @@ final b = "\${'https:' '//'}";
           SpaceRejectReason.resolution);
       expect(rejectionOf(() => importImage('x', forgedGif(w: 10, h: 10, frames: 61), SpaceAssetRole.sticker)).reason,
           SpaceRejectReason.resolution);
+      // 4000 x 4000 x 60 cuadros: se rechaza antes de decodificar (serían ~3.8 GB).
+      expect(rejectionOf(() => importImage('x', forgedGif(w: 4000, h: 4000, frames: 60), SpaceAssetRole.sticker)).reason,
+          SpaceRejectReason.resolution);
       expect(rejectionOf(() => importImage('x', mp3File(), SpaceAssetRole.wallpaper)).reason, SpaceRejectReason.badMagic);
       expect(rejectionOf(() => importImage('x', realPng(8, 8), SpaceAssetRole.nudgeSound)).reason,
           SpaceRejectReason.unsupportedType);

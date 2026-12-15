@@ -45,18 +45,18 @@ void main() {
 
     test('primero se guarda el anuncio y luego el paquete; la rev nunca baja', () async {
       expect(await vault.getPeerSpace('beto'), isNull);
-      expect(await vault.setPendingSpace(PendingSpace('beto', 2, 'p/2', 'k', 'n', hashA)), isTrue);
+      expect(await vault.setPendingSpace(PendingSpace('beto', 2, 'p/2', 'k', 'n', hashA)), '');
       final pending = await vault.getPendingSpaces();
       expect(pending.single.rev, 2);
       expect(pending.single.remotePath, 'p/2');
 
       // Un anuncio igual o más viejo que el pendiente no lo reemplaza.
-      expect(await vault.setPendingSpace(PendingSpace('beto', 1, 'p/1', 'k', 'n', hashA)), isFalse);
-      expect(await vault.setPendingSpace(PendingSpace('beto', 2, 'p/x', 'k', 'n', hashA)), isFalse);
+      expect(await vault.setPendingSpace(PendingSpace('beto', 1, 'p/1', 'k', 'n', hashA)), isNull);
+      expect(await vault.setPendingSpace(PendingSpace('beto', 2, 'p/x', 'k', 'n', hashA)), isNull);
 
       final pkg = Uint8List.fromList([1, 2, 3]);
       expect(await vault.storePeerSpace('beto', 2, hashA, pkg), isTrue);
-      final s = (await vault.getPeerSpace('beto'))!;
+      final s = (await vault.getPeerSpace('beto', withPackage: true))!;
       expect(s.rev, 2);
       expect(s.hash, hashA);
       expect(s.package, pkg);
@@ -64,15 +64,27 @@ void main() {
       expect(await vault.getPendingSpaces(), isEmpty);
 
       // Anti-reversión: rev vieja o igual no entra, ni como pendiente ni guardada.
-      expect(await vault.setPendingSpace(PendingSpace('beto', 2, 'p', 'k', 'n', hashB)), isFalse);
-      expect(await vault.setPendingSpace(PendingSpace('beto', 1, 'p', 'k', 'n', hashB)), isFalse);
+      expect(await vault.setPendingSpace(PendingSpace('beto', 2, 'p', 'k', 'n', hashB)), isNull);
+      expect(await vault.setPendingSpace(PendingSpace('beto', 1, 'p', 'k', 'n', hashB)), isNull);
       expect(await vault.storePeerSpace('beto', 1, hashB, Uint8List(1)), isFalse);
       expect((await vault.getPeerSpace('beto'))!.hash, hashA);
 
       // Una rev nueva sí.
-      expect(await vault.setPendingSpace(PendingSpace('beto', 5, 'p/5', 'k', 'n', hashB)), isTrue);
+      expect(await vault.setPendingSpace(PendingSpace('beto', 5, 'p/5', 'k', 'n', hashB)), '');
       expect(await vault.storePeerSpace('beto', 5, hashB, Uint8List(2)), isTrue);
       expect((await vault.getPeerSpace('beto'))!.rev, 5);
+    });
+
+    test('un pendiente reemplazado devuelve su ruta para borrarla del bucket', () async {
+      expect(await vault.setPendingSpace(PendingSpace('beto', 3, 'ana/beto/3.enc', 'k', 'n', hashA)), '');
+      expect(await vault.setPendingSpace(PendingSpace('beto', 4, 'ana/beto/4.enc', 'k', 'n', hashB)), 'ana/beto/3.enc');
+      expect((await vault.getPendingSpaces()).single.remotePath, 'ana/beto/4.enc');
+    });
+
+    test('sin pedir el paquete no se lee (y con withPackage sí)', () async {
+      await vault.storePeerSpace('beto', 2, hashA, Uint8List.fromList([7, 7]));
+      expect((await vault.getPeerSpace('beto'))!.package, isNull);
+      expect((await vault.getPeerSpace('beto', withPackage: true))!.package, [7, 7]);
     });
 
     test('un pendiente perdido se descarta solo si sigue siendo esa rev', () async {
@@ -104,6 +116,10 @@ void main() {
       expect(await vault.claimSpaceRequest('beto', 3), isTrue);
       expect(await vault.claimSpaceRequest('beto', 4), isFalse, reason: 'Límite diario');
       // Respuestas y pedidos se cuentan aparte, y por contacto.
+      // Responder la misma rev otra vez sí se puede (otro dispositivo, un
+      // desbloqueo); solo cuenta el límite diario.
+      expect(await vault.claimSpaceSend('beto', 7), isTrue);
+      expect(await vault.claimSpaceSend('beto', 7), isTrue);
       expect(await vault.claimSpaceSend('beto', 7), isTrue);
       expect(await vault.claimSpaceSend('beto', 7), isFalse);
       expect(await vault.claimSpaceRequest('caro', 1), isTrue);
@@ -151,6 +167,15 @@ void main() {
       expect(again.bytes, pkg);
       expect(await store.nextRev(), 4);
 
+      // Dejar de compartir no hace bajar la rev: la próxima sigue subiendo.
+      await store.unpublish();
+      expect(await store.published(), isNull);
+      expect(await store.nextRev(), 4);
+      store
+        ..resetForTest()
+        ..setAccount('ana-uid');
+      expect(await store.nextRev(), 4);
+
       for (final rev in [2, 3]) {
         await expectLater(store.publish(packageWithRev(rev)),
             throwsA(isA<SpacePackageException>().having((e) => e.reason, 'reason', SpaceRejectReason.staleRevision)));
@@ -177,6 +202,7 @@ void main() {
         ..resetForTest()
         ..setAccount('ana-uid');
       expect(await store.published(), isNull);
+      expect(await store.nextRev(), 2, reason: 'La rev más alta no depende del paquete');
     });
 
     test('copias locales: solo nombres simples dentro de la carpeta del tema', () async {

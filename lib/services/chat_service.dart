@@ -289,7 +289,13 @@ class ChatService {
       final msgType = row['msg_type'] as String;
       final ciphertext = row['ciphertext'] as String;
       final nonce = row['nonce'] as String;
-      final mediaPath = row['media_path'] as String?;
+      // La ruta viene sin cifrar del servidor: solo vale dentro de la carpeta
+      // de este remitente hacia mí (si no, podría borrar archivos de otros).
+      final rawPath = row['media_path'] as String?;
+      final mediaPath =
+          rawPath != null && rawPath.startsWith('$currentUserId/$senderId/') && !rawPath.contains('..')
+              ? rawPath
+              : null;
       final createdAt = normalizeStamp(
           (row['created_at'] as String?) ?? DateTime.now().toIso8601String());
 
@@ -650,9 +656,9 @@ class ChatService {
   }
 
   /// ¿Debo mostrar (y por lo tanto descargar) el diseño de [peerId]?
-  Future<bool> _wantsSpaceOf(String peerId) async {
+  Future<bool> _wantsSpaceOf(String peerId, [PeerSpace? known]) async {
     if (!AppearanceController.instance.showContactDesigns) return false;
-    return (await _localDb.getPeerSpace(peerId))?.showDesign ?? true;
+    return (known ?? await _localDb.getPeerSpace(peerId))?.showDesign ?? true;
   }
 
   /// Llegó el anuncio de un paquete. Primero se guarda en la bóveda (regla 7:
@@ -677,13 +683,24 @@ class ChatService {
         mediaPath != null &&
         mediaPath.isNotEmpty;
     // Inválido, rev vieja (anti-reversión) o diseños apagados: se descarta.
-    if (!valid || !await _wantsSpaceOf(peerId) ||
-        !await _localDb.setPendingSpace(PendingSpace(peerId, rev, mediaPath, key, nonce, hash))) {
+    if (!valid || !await _wantsSpaceOf(peerId)) {
       await _deleteEnvelope(msgId, mediaPath);
       return;
     }
+    final pending = PendingSpace(peerId, rev, mediaPath, key, nonce, hash);
+    final replaced = await _localDb.setPendingSpace(pending);
+    if (replaced == null) {
+      await _deleteEnvelope(msgId, mediaPath);
+      return;
+    }
+    // Un pendiente más viejo que nunca se bajó: su archivo no se queda en el bucket.
+    if (replaced.isNotEmpty) {
+      try {
+        await _supabase.storage.from('encrypted-drawings').remove([replaced]);
+      } catch (_) {}
+    }
     await _supabase.from('pending_messages').delete().eq('id', msgId);
-    await _downloadSpace(PendingSpace(peerId, rev, mediaPath, key, nonce, hash));
+    await _downloadSpace(pending);
   }
 
   final Set<String> _downloadingSpaces = {};
@@ -751,7 +768,7 @@ class ChatService {
       if (announced is! int || announced < 1) return;
       final cached = await _localDb.getPeerSpace(peerId);
       if ((cached?.rev ?? 0) >= announced || (cached?.pending?.rev ?? 0) >= announced) return;
-      if (!await _wantsSpaceOf(peerId)) return;
+      if (!await _wantsSpaceOf(peerId, cached)) return;
       if (!await _localDb.claimSpaceRequest(peerId, announced)) return;
       await _sendSignal(
         peer: _bareProfile(peerId),
@@ -791,7 +808,7 @@ class ChatService {
   /// diseño está apagado.
   Future<Uint8List?> peerSpacePackage(String peerId) async {
     if (!await _wantsSpaceOf(peerId)) return null;
-    return (await _localDb.getPeerSpace(peerId))?.package;
+    return (await _localDb.getPeerSpace(peerId, withPackage: true))?.package;
   }
 
   Future<void> setShowPeerDesign(String peerId, bool show) async {

@@ -94,15 +94,17 @@ class SpaceStore {
   /// ignoran una rev que no sube).
   Future<PublishedSpace> publish(Uint8List bytes) async {
     final space = NudgeSpacePackage.parse(bytes);
-    final current = await published();
-    if (current != null && space.manifest.rev <= current.rev) {
+    final last = await lastRev();
+    if (space.manifest.rev <= last) {
       throw SpacePackageException(
         SpaceRejectReason.staleRevision,
-        'La versión ${space.manifest.rev} no es más nueva que la publicada (${current.rev})',
+        'La versión ${space.manifest.rev} no es más nueva que la última publicada ($last)',
       );
     }
     final hash = sha256Hex(bytes);
     final dir = await _root();
+    // Primero la rev más alta: aunque lo demás falle o se borre, nunca baja.
+    await _write(File(p.join(dir.path, 'last_rev')), utf8.encode('${space.manifest.rev}'));
     await _write(File(p.join(dir.path, 'published.nudgespace')), bytes);
     await _write(
       File(p.join(dir.path, 'published.json')),
@@ -111,8 +113,21 @@ class SpaceStore {
     return _published = PublishedSpace(space.manifest.rev, hash, bytes);
   }
 
+  /// La rev más alta que publiqué alguna vez (0 si ninguna). Vive en su
+  /// propio archivo, que ni [unpublish] ni un paquete dañado borran: los
+  /// contactos rechazan una rev que no sube.
+  Future<int> lastRev() async {
+    var last = 0;
+    try {
+      final f = File(p.join((await _root()).path, 'last_rev'));
+      if (await f.exists()) last = int.tryParse((await f.readAsString()).trim()) ?? 0;
+    } catch (_) {}
+    final pub = await published();
+    return pub != null && pub.rev > last ? pub.rev : last;
+  }
+
   /// Siguiente rev para un paquete nuevo.
-  Future<int> nextRev() async => ((await published())?.rev ?? 0) + 1;
+  Future<int> nextRev() async => await lastRev() + 1;
 
   /// Deja de compartir mi Space (los contactos conservan la última versión
   /// hasta que borren su caché).
