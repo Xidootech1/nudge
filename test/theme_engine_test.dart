@@ -208,7 +208,7 @@ void main() {
 
   group('assets', () {
     test('cada fuente y licencia del pubspec existe; cada familia del registro está declarada', () {
-      final pubspec = File('pubspec.yaml').readAsStringSync();
+      final pubspec = File('pubspec.yaml').readAsStringSync().replaceAll('\r\n', '\n');
       for (final m in RegExp(r'asset: (assets/\S+)').allMatches(pubspec)) {
         expect(File(m.group(1)!).existsSync(), isTrue, reason: 'Falta ${m.group(1)}');
       }

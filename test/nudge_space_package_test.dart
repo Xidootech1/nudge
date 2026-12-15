@@ -843,7 +843,7 @@ void main() {
         for (final font in NudgeFontRegistry.bundledFonts) {
           expect(pubspec, contains('family: ${font.family}'));
           final dir = Directory('assets/fonts').listSync().whereType<Directory>();
-          final files = [for (final d in dir) ...d.listSync().map((f) => f.path.split('/').last)];
+          final files = [for (final d in dir) ...d.listSync().map((f) => f.path.split(RegExp(r'[\\/]')).last)];
           expect(files.any((f) => f.startsWith('${font.family}-') && f.endsWith('.ttf')), isTrue,
               reason: 'Falta el .ttf de ${font.family} en assets/fonts');
         }
